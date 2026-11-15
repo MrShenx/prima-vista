@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prima Vista — test suite</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; color: #1b2230; background: #f6f3ee; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    #summary { font-weight: 600; margin: 8px 0 16px; }
+    #summary.pass { color: #23805a; } #summary.fail { color: #c0432f; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { padding: 3px 0; border-bottom: 1px solid #e5dfd4; }
+    li.fail { color: #c0432f; font-weight: 600; }
+    li small { color: #747b8a; margin-left: 6px; }
+  </style>
+</head>
+<body>
+  <h1>Prima Vista — test suite</h1>
+  <p>Generator rules, pitch detection, rhythm detection and full score → audio → assessment round trips. Takes about half a minute.</p>
+  <p id="summary">Running…</p>
+  <ul id="rows"></ul>
+  <script type="module">
+    import { run } from './harness.js';
+    import './score.test.js';
+    import './audio.test.js';
+    const rows = document.getElementById('rows');
+    const summary = document.getElementById('summary');
+    const result = await run((row) => {
+      const li = document.createElement('li');
+      li.className = row.ok ? 'ok' : 'fail';
+      li.textContent = `${row.ok ? '✓' : '✗'} ${row.suite} › ${row.name}${row.ok ? '' : ` — ${row.error}`}`;
+      const ms = document.createElement('small');
+      ms.textContent = `${row.ms} ms`;
+      li.appendChild(ms);
+      rows.appendChild(li);
+    });
+    summary.textContent = `${result.passed} passed, ${result.failed} failed`;
+    summary.className = result.failed ? 'fail' : 'pass';
+    window.__testResult = result;
+  </script>
+</body>
+</html>

@@ -1,0 +1,90 @@
+# Prima Vista — piano sight-reading studio
+
+A web app that helps piano students practise sight-reading. It writes an unlimited supply of
+graded pieces, listens through the microphone, and gives separate feedback on **rhythm** and
+**pitch**.
+
+No build step, no server code: plain HTML, CSS and ES modules. Audio is analysed in the
+browser and never leaves the device.
+
+## What it does
+
+- **Nine levels** — Foundation, then Grades 1–8. Each level's keys, time signatures, length,
+  hand position and rhythmic vocabulary follow the cumulative sight-reading parameters ABRSM
+  publishes, mapped to the AMEB grade of the same number (AMEB sets its tests "within the
+  limits of the technical standard of the grade" and has no test at Preliminary).
+- **New pieces on demand** — a rule-based composer (`js/generator.js`) builds each piece from
+  phrases, a recurring rhythmic motif, stepwise melody with recovered leaps, a raised leading
+  note in minor keys and a proper cadence.
+- **A library of existing melodies** — public-domain tunes, graded (`js/library.js`).
+  Copyright exam books are not reproduced.
+- **Three practice steps per piece**, after the staged approach used in tutor books:
+  1. **Rhythm** — tap, clap or play; only timing is judged (onset detection).
+  2. **Pitch** — no beat; the cursor waits for each right note (pitch detection).
+  3. **Perform** — both together, in time, once through.
+- **Feedback on the score** — notes are coloured, early/late/missed/wrong notes are marked,
+  and a short comment says what to look for next time.
+- **Progress** — saved in the browser; a level is "secure" after three recent Perform
+  attempts averaging 85%.
+
+The research and teaching sources behind these choices are listed on the app's **Method** page.
+
+## Limits you should know about
+
+- Pitch detection hears **one note at a time**. Pieces are therefore a single line passed
+  between the hands; hands-together and chordal reading are not assessed.
+- Play **without the sustain pedal**, with the device near the piano, in a quiet room.
+- Leave "Click while playing" off unless you use headphones, or the microphone hears the click.
+- Detection has been verified with synthesised piano tone (see below), not yet against a
+  large set of real-piano recordings.
+
+## Run it locally
+
+Any static file server works, for example:
+
+```bash
+python3 -m http.server 8770
+```
+
+Then open <http://localhost:8770>. Microphone access needs `https://` or `localhost`.
+
+## Tests
+
+69 tests cover the theory helpers, the generator's rules at every level (400 pieces per
+level), the library, pitch detection on every piano note C2–C7, onset detection, rhythm
+scoring, and full round trips (score → synthesised piano audio → detectors → assessment)
+including deliberate wrong notes, late notes, skipped notes, tempo changes and legato.
+
+- In a browser: open `/tests/`.
+- On macOS, from a terminal (no Node needed):
+
+```bash
+/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc -m tests/cli.js
+```
+
+Add `?sim=1` to the app URL to replace the microphone with a synthesised performance routed
+through the same audio-capture path — useful for checking a deployment end to end.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `index.html`, `css/styles.css` | Page and styling |
+| `js/theory.js` | Pitches, keys, durations, metres |
+| `js/levels.js` | The graded curriculum |
+| `js/generator.js` | Piece generator |
+| `js/library.js` | Public-domain melodies |
+| `js/notation.js` | Engraving (VexFlow, loaded from a CDN) |
+| `js/pitch.js` | **Pitch detection** (McLeod pitch method) and note segmentation |
+| `js/onset.js` | **Rhythm detection** (spectral-flux onsets) and rhythm scoring |
+| `js/assess.js` | Turns detector output into feedback |
+| `js/audio.js`, `js/capture-worklet.js` | Microphone capture, metronome, playback |
+| `js/app.js`, `js/storage.js` | Interface and saved progress |
+| `tests/` | Test suite and piano-tone synthesiser |
+
+## Deploying
+
+It is a static site: on Vercel choose the "Other" framework preset with no build command and
+the repository root as the output directory.
+
+Prima Vista is an independent practice tool and is not affiliated with AMEB, ABRSM or Trinity.

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prima Vista — Piano Sight-Reading Studio</title>
+  <meta name="description" content="Graded piano sight-reading practice with microphone feedback on rhythm and pitch. Unlimited new pieces written to AMEB and ABRSM grade parameters.">
+  <meta name="theme-color" content="#f6f3ee">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.5/build/cjs/vexflow.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to practice</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Prima Vista home">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="10" fill="currentColor"/>
+          <g stroke="#f6f3ee" stroke-width="1.4" opacity=".55"><path d="M8 13h24M8 18h24M8 23h24M8 28h24"/></g>
+          <ellipse cx="17" cy="25.5" rx="4.6" ry="3.4" transform="rotate(-20 17 25.5)" fill="#f6f3ee"/>
+          <path d="M21.2 24.4V9.5c3.2 1.6 6.2 3.6 6.2 8" stroke="#f6f3ee" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-text"><strong>Prima Vista</strong><small>Sight-reading studio</small></span>
+      </a>
+      <nav class="tabs" aria-label="Sections">
+        <button class="tab is-active" data-view="practice">Practice</button>
+        <button class="tab" data-view="progress">Progress</button>
+        <button class="tab" data-view="method">Method</button>
+      </nav>
+      <button id="micBtn" class="mic-chip" type="button" aria-live="polite">
+        <span class="mic-dot" aria-hidden="true"></span><span id="micLabel">Enable microphone</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============================================================ PRACTICE -->
+    <section id="view-practice" class="view">
+      <div class="level-bar">
+        <div class="level-rail" id="levelRail" role="tablist" aria-label="Level"></div>
+        <p class="level-note" id="levelNote"></p>
+      </div>
+
+      <div class="practice-grid">
+        <div class="main-col">
+          <article class="card score-card" aria-labelledby="pieceTitle">
+            <header class="score-head">
+              <div class="score-title">
+                <h1 id="pieceTitle">Loading…</h1>
+                <p id="pieceMeta"></p>
+              </div>
+              <div class="score-actions">
+                <button id="libraryBtn" class="btn ghost" type="button">Library</button>
+                <button id="newBtn" class="btn" type="button">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  New piece
+                </button>
+              </div>
+            </header>
+
+            <div id="stage" class="stage">
+              <div id="score" class="score-surface"></div>
+              <div id="overlay" class="overlay" hidden>
+                <div class="overlay-card">
+                  <p class="overlay-kicker" id="overlayKicker"></p>
+                  <p class="overlay-big" id="overlayBig"></p>
+                  <p class="overlay-sub" id="overlaySub"></p>
+                </div>
+              </div>
+            </div>
+
+            <div class="steps" role="tablist" aria-label="Practice step">
+              <button class="step" role="tab" data-mode="rhythm"><span class="step-n">1</span><span class="step-t"><strong>Rhythm</strong><small>Tap, clap or play the rhythm</small></span></button>
+              <button class="step" role="tab" data-mode="pitch"><span class="step-n">2</span><span class="step-t"><strong>Pitch</strong><small>Find the notes, no beat</small></span></button>
+              <button class="step" role="tab" data-mode="perform"><span class="step-n">3</span><span class="step-t"><strong>Perform</strong><small>Both together, in time</small></span></button>
+            </div>
+
+            <footer class="transport">
+              <div class="tempo" id="tempoBox">
+                <button id="tempoDown" class="icon-btn" type="button" aria-label="Slower">−</button>
+                <div class="tempo-read"><span id="tempoGlyph">♩</span> = <strong id="tempoVal">66</strong></div>
+                <button id="tempoUp" class="icon-btn" type="button" aria-label="Faster">+</button>
+              </div>
+              <div class="live" id="live" aria-live="off">
+                <div class="beats" id="beats" aria-hidden="true"></div>
+                <div class="heard" id="heardBox"><span class="heard-label">Heard</span><strong id="heardNote">—</strong></div>
+                <div class="meter" aria-hidden="true"><span id="meterFill"></span></div>
+              </div>
+              <div class="transport-actions">
+                <button id="tapBtn" class="btn ghost" type="button" hidden>Tap</button>
+                <button id="listenBtn" class="btn ghost" type="button">Listen</button>
+                <button id="startBtn" class="btn primary big" type="button">Start</button>
+              </div>
+            </footer>
+            <p class="status" id="status" role="status"></p>
+          </article>
+
+          <section id="resultPanel" class="card result" hidden aria-labelledby="resultTitle">
+            <header class="result-head">
+              <h2 id="resultTitle">Result</h2>
+              <div class="result-actions">
+                <button id="againBtn" class="btn ghost" type="button">Try again</button>
+                <button id="nextBtn" class="btn primary" type="button">Next piece</button>
+              </div>
+            </header>
+            <div class="result-body">
+              <div class="rings" id="rings"></div>
+              <div class="result-text">
+                <ul class="stats" id="stats"></ul>
+                <ul class="tips" id="tips"></ul>
+                <ul class="slips" id="slips"></ul>
+                <p class="legend"><span class="key ok"></span>Correct <span class="key warn"></span>Nearly <span class="key bad"></span>Wrong or missed</p>
+              </div>
+            </div>
+            <div class="advance" id="advance" hidden></div>
+          </section>
+        </div>
+
+        <aside class="side-col">
+          <section class="card side" id="howCard">
+            <h2 id="howTitle">How this step works</h2>
+            <p id="howText"></p>
+          </section>
+
+          <section class="card side">
+            <h2>Scan before you play</h2>
+            <p class="side-lead">Thirty seconds of looking saves most mistakes.</p>
+            <ol class="scan" id="scanList"></ol>
+          </section>
+
+          <section class="card side">
+            <h2>Options</h2>
+            <label class="opt"><input type="checkbox" id="optPrep"><span><strong>Exam-style preview</strong><small>30 seconds to look before the count-in</small></span></label>
+            <label class="opt"><input type="checkbox" id="optClick"><span><strong>Click while playing</strong><small>Use headphones, or the mic will hear the click</small></span></label>
+            <label class="opt"><input type="checkbox" id="optAhead"><span><strong>Look-ahead trainer</strong><small>The bar you are playing fades, so your eyes move on</small></span></label>
+            <label class="opt"><input type="checkbox" id="optTap"><span><strong>Tap the rhythm instead of using the mic</strong><small>Space bar or the Tap button (Rhythm step only)</small></span></label>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============================================================ PROGRESS -->
+    <section id="view-progress" class="view" hidden>
+      <div class="page-head">
+        <h1>Your progress</h1>
+        <p>Scores are saved in this browser only. A level counts as secure after three recent Perform attempts averaging 85% or more.</p>
+      </div>
+      <div class="summary-row" id="summaryRow"></div>
+      <div class="card table-card">
+        <table class="levels-table">
+          <thead><tr><th>Level</th><th>Attempts</th><th>Rhythm</th><th>Pitch</th><th>Perform</th><th>Status</th></tr></thead>
+          <tbody id="levelsBody"></tbody>
+        </table>
+      </div>
+      <div class="card history-card">
+        <h2>Recent attempts</h2>
+        <ul class="history" id="history"></ul>
+        <button id="resetBtn" class="btn ghost small" type="button">Clear saved progress</button>
+      </div>
+    </section>
+
+    <!-- ============================================================ METHOD -->
+    <section id="view-method" class="view" hidden>
+      <div class="page-head">
+        <h1>The method behind the practice</h1>
+        <p>Prima Vista is built on what the research says improves sight-reading, and on how the leading tutor books stage it.</p>
+      </div>
+
+      <div class="method-grid">
+        <article class="card prose">
+          <h2>What the research says</h2>
+          <dl class="evidence">
+            <dt>Sight-reading is a trainable skill</dt>
+            <dd>A meta-analysis of 92 studies found that sight-reading accuracy improves with instruction, rather than being a fixed talent (Mishra, 2014a). Among the best predictors of sight-reading achievement is how much sight-reading experience a pianist has built up, especially early on (Lehmann &amp; Ericsson, 1996; Kopiez &amp; Lee, 2008). <em>So: every piece here is new, and there is no limit to how many you can generate.</em></dd>
+            <dt>Rhythm first</dt>
+            <dd>Fluent reading depends on keeping the rhythm going; young readers tend to stop and correct pitches at the expense of the pulse (Gudmundsdottir, 2010). <em>So: each piece is practised in three steps — rhythm alone, pitch alone, then both — and rhythm is judged against your own steady pulse, with a pause counted as a hesitation.</em></dd>
+            <dt>Read in patterns, not note by note</dt>
+            <dd>Skilled readers recognise groups of notes — scales, broken chords, repeats — as single shapes (Waters, Underwood &amp; Findlay, 1997). <em>So: pieces are composed from steps, skips and recurring motifs inside a clear key and hand position, and the scan checklist asks you to find them.</em></dd>
+            <dt>Look ahead</dt>
+            <dd>Good sight-readers keep their eyes ahead of their hands and adapt that span to the difficulty of the music (Sloboda, 1974; Lim et al., 2019; Perra et al., 2021). <em>So: the optional look-ahead trainer fades the bar you are playing.</em></dd>
+            <dt>Know the keyboard and the ear</dt>
+            <dd>Sight-reading correlates with technical fluency, aural skills and improvisation (Mishra, 2014b). <em>So: levels move in step with the keys and note values of each grade’s technical work, and “Listen” lets you compare what you imagined with the real sound afterwards.</em></dd>
+          </dl>
+        </article>
+
+        <article class="card prose">
+          <h2>How tutor books stage it</h2>
+          <ul class="plain">
+            <li><strong>Paul Harris, <cite>Improve Your Sight-Reading!</cite></strong> — rhythmic exercises, then melodic exercises, then prepared pieces, then “going solo”. The Rhythm → Pitch → Perform steps follow this order.</li>
+            <li><strong>Alan Bullard, <cite>Joining the Dots</cite> (ABRSM)</strong> — work key by key so the hand knows the geography before the eyes read. Each piece here stays in one key and states it in the scan list.</li>
+            <li><strong>Frances Clark, <cite>The Music Tree</cite></strong> — landmark notes and reading by interval. Foundation and Grade 1 stay in five-finger positions and move by step and skip.</li>
+            <li><strong>AMEB <cite>Piano Sight-Reading</cite></strong> and the <strong>ABRSM specimen tests</strong> — short, complete pieces set below the grade’s performance level, attempted once after a brief look. The exam-style preview option reproduces that routine.</li>
+          </ul>
+
+          <h2>Exam alignment</h2>
+          <p>AMEB sets sight-reading from Grade 1 to Grade 8 “within the limits of the technical standard of the grade” (there is no test at Preliminary) and does not publish bar-by-bar parameters. ABRSM does, so the levels below follow ABRSM’s cumulative parameters and are mapped to the AMEB grade of the same number. Trinity and other boards are closely comparable.</p>
+          <div class="table-scroll">
+            <table class="spec-table">
+              <thead><tr><th>Level</th><th>What is new</th></tr></thead>
+              <tbody id="specBody"></tbody>
+            </table>
+          </div>
+          <p class="fine">Prima Vista is an independent practice tool and is not affiliated with or endorsed by AMEB, ABRSM or Trinity. Always check the current syllabus for your exam.</p>
+        </article>
+
+        <article class="card prose">
+          <h2>How the listening works</h2>
+          <p>The microphone signal never leaves your device. Two separate analysers run on it:</p>
+          <ul class="plain">
+            <li><strong>Rhythm detection</strong> finds the instant each new sound begins (spectral-flux onset detection). It ignores pitch, so you can clap, tap the piano lid or play any notes.</li>
+            <li><strong>Pitch detection</strong> measures the fundamental frequency of the sounding note (the McLeod pitch method) about fifty times a second. It ignores timing.</li>
+          </ul>
+          <p>The Rhythm step uses only the first, the Pitch step only the second, and Perform combines them.</p>
+          <h3>For reliable results</h3>
+          <ul class="plain">
+            <li>Play <strong>one note at a time</strong> and <strong>without the sustain pedal</strong>. The pitch analyser hears single notes, so pieces are written as one line passed between the hands. Hands-together chordal reading is not assessed.</li>
+            <li>Put the phone or laptop close to the piano, in a quiet room. Digital pianos should use their speakers, not headphones.</li>
+            <li>Leave “Click while playing” off unless you wear headphones.</li>
+          </ul>
+        </article>
+
+        <article class="card prose refs">
+          <h2>References</h2>
+          <ul class="plain small">
+            <li>Gudmundsdottir, H. R. (2010). Advances in music-reading research. <cite>Music Education Research, 12</cite>(4), 331–338.</li>
+            <li>Kopiez, R., &amp; Lee, J. I. (2008). Towards a general model of skills involved in sight reading music. <cite>Music Education Research, 10</cite>(1), 41–62.</li>
+            <li>Lehmann, A. C., &amp; Ericsson, K. A. (1996). Performance without preparation: Structure and acquisition of expert sight-reading and accompanying performance. <cite>Psychomusicology, 15</cite>, 1–29.</li>
+            <li>Lim, Y., Park, J. M., Rhyu, S.-Y., Chung, C. K., Kim, Y., &amp; Yi, S. W. (2019). Eye-hand span is not an indicator of but a strategy for proficient sight-reading in piano performance. <cite>Scientific Reports, 9</cite>, 17906.</li>
+            <li>Mishra, J. (2014a). Improving sightreading accuracy: A meta-analysis. <cite>Psychology of Music, 42</cite>(2), 131–156.</li>
+            <li>Mishra, J. (2014b). Factors related to sight-reading accuracy: A meta-analysis. <cite>Journal of Research in Music Education, 61</cite>(4), 452–465.</li>
+            <li>Perra, J., Poulin-Charronnat, B., Baccino, T., &amp; Drai-Zerbib, V. (2021). Review on eye-hand span in sight-reading of music. <cite>Journal of Eye Movement Research, 14</cite>(4).</li>
+            <li>Sloboda, J. A. (1974). The eye-hand span: An approach to the study of sight reading. <cite>Psychology of Music, 2</cite>(2), 4–10.</li>
+            <li>Waters, A. J., Underwood, G., &amp; Findlay, J. M. (1997). Studying expertise in music reading: Use of a pattern-matching paradigm. <cite>Perception &amp; Psychophysics, 59</cite>(4), 477–488.</li>
+            <li>McLeod, P., &amp; Wyvill, G. (2005). A smarter way to find pitch. <cite>Proceedings of the International Computer Music Conference.</cite></li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <p>Prima Vista · pieces are generated in your browser; library tunes are in the public domain · audio is analysed on your device and never uploaded.</p>
+  </footer>
+
+  <dialog id="libraryDialog" class="dialog" aria-labelledby="libTitle">
+    <header class="dialog-head">
+      <h2 id="libTitle">Library</h2>
+      <button class="icon-btn" id="libClose" type="button" aria-label="Close">×</button>
+    </header>
+    <p class="dialog-lead">Existing public-domain melodies, graded. Familiar tunes are best for the Rhythm and Pitch steps; for true sight-reading, use <em>New piece</em>.</p>
+    <ul class="lib-list" id="libList"></ul>
+  </dialog>
+
+  <div id="toast" class="toast" role="alert" hidden></div>
+</body>
+</html>
