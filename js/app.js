@@ -525,10 +525,10 @@ async function startPitch() {
           handle.setState(exp.notes[res.index].refs, res.firstTry ? 'n-ok' : 'n-warn');
           setStatus(res.firstTry ? '' : 'Found it — keep going.');
         } else if (res.type === 'resync') {
-          handle.setState(exp.notes[res.skipped].refs, 'n-bad');
-          handle.setState(exp.notes[res.skipped + 1].refs, 'n-ok');
+          for (let m = res.from; m < res.from + res.skipped; m++) handle.setState(exp.notes[m].refs, 'n-bad');
+          handle.setState(exp.notes[res.index - 1].refs, 'n-ok');
           handle.setState(exp.notes[res.index].refs, 'n-ok');
-          setStatus('Skipped a note — carrying on from where you are.');
+          setStatus('Carrying on from where you are.');
         } else if (res.type === 'wrong') {
           setStatus(`Heard ${midiName(res.midi, preferFlats())} — look again at the highlighted note.`, true);
         }

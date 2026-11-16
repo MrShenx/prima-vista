@@ -45,7 +45,7 @@ export class PitchFollower {
     this.results = notes.map(() => ({ status: 'pending', wrong: [] }));
     this.lastMatched = null;
     this.pending = null;
-    this.ahead = false; // the previous sound matched the note *after* the cursor
+    this.heard = null; // the previous unmatched sound
   }
 
   get done() {
@@ -66,26 +66,37 @@ export class PitchFollower {
         const index = this.index++;
         this.lastMatched = ev.midi;
         this.pending = null;
-        this.ahead = false;
+        this.heard = null;
         return { type: 'correct', index, midi: ev.midi, firstTry: res.status === 'correct' };
       }
-      // Keep going: if the player has moved on and plays the next two written notes, the
-      // cursor jumps forward and the note left behind is marked as skipped.
-      const n1 = this.notes[this.index + 1];
-      const n2 = this.notes[this.index + 2];
-      if (fresh && this.ahead && n2 && ev.midi === n2.midi) {
-        this.results[this.index].status = 'skipped';
-        this.results[this.index + 1].status = 'correct';
-        this.results[this.index + 2].status = 'correct';
-        const res = this.results[this.index];
-        if (res.wrong[res.wrong.length - 1] === n1.midi) res.wrong.pop();
-        this.index += 3;
-        this.lastMatched = ev.midi;
-        this.pending = null;
-        this.ahead = false;
-        return { type: 'resync', index: this.index - 1, midi: ev.midi, skipped: this.index - 3 };
+      // Keep going: if the last two sounds are two consecutive written notes a little further
+      // on (up to three notes ahead), the player has moved on - jump the cursor there and
+      // mark the notes left behind as skipped.
+      if (fresh) {
+        const prev = this.heard;
+        this.heard = ev.midi;
+        if (prev !== null) {
+          for (let k = 1; k <= 3; k++) {
+            const a = this.notes[this.index + k];
+            const b = this.notes[this.index + k + 1];
+            if (!a || !b) break;
+            if (a.midi !== prev || b.midi !== ev.midi) continue;
+            const from = this.index;
+            for (let m = from; m < from + k; m++) {
+              this.results[m].status = 'skipped';
+              const w = this.results[m].wrong;
+              if (w[w.length - 1] === prev) w.pop();
+            }
+            this.results[from + k].status = 'correct';
+            this.results[from + k + 1].status = 'correct';
+            this.index = from + k + 2;
+            this.lastMatched = ev.midi;
+            this.pending = null;
+            this.heard = null;
+            return { type: 'resync', index: this.index - 1, midi: ev.midi, from, skipped: k };
+          }
+        }
       }
-      this.ahead = !!(fresh && n1 && ev.midi === n1.midi);
       this.pending = fresh ? ev : null;
       return null;
     }

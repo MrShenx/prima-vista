@@ -321,6 +321,36 @@ suite('pitch follower', () => {
     equal(s.correct, 1);
   });
 
+  test('keep going: the cursor catches up when the player has moved on', () => {
+    const line = [60, 62, 64, 65, 67, 69, 71, 72].map((midi) => ({ midi }));
+    // one note left out
+    let f = new PitchFollower(line);
+    f.onEvent(on(60));
+    f.onEvent(on(64));
+    equal(f.onEvent(on(65)).type, 'resync');
+    equal(f.index, 4);
+    equal(f.summary().notes[1].status, 'skipped');
+    // two notes left out, with a wrong note on the way
+    f = new PitchFollower(line);
+    f.onEvent(on(60));
+    f.onEvent(on(61));
+    f.onEvent(hold(61));
+    f.onEvent(on(65));
+    const r = f.onEvent(on(67));
+    equal(r.type, 'resync');
+    equal(r.skipped, 2);
+    equal(f.index, 5);
+    const sum = f.summary();
+    equal(sum.skipped, 2);
+    equal(sum.correct, 3);
+    // a single stray note that happens to match something later does not move the cursor
+    f = new PitchFollower(line);
+    f.onEvent(on(60));
+    f.onEvent(on(65));
+    equal(f.index, 1);
+    equal(f.onEvent(on(62)).type, 'correct');
+  });
+
   test('the hold of a correct note is never mistaken for an error on the next note', () => {
     const f = new PitchFollower(notes);
     f.onEvent(on(60));

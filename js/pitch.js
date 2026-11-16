@@ -191,7 +191,8 @@ export class NoteSegmenter {
         const dull = Math.min(...this.brights);
         const hf = frame.hf === undefined ? 0 : frame.hf;
         strong = frame.level > floor * 1.8 || (frame.level > floor * 1.25 && hf > dull * 1.7);
-        soft = !strong && frame.level > floor * 1.2 && frame.t - this.lastSoft > 0.1;
+        // (a hammer strike adds brightness even when a softer repeat barely raises the level)
+        soft = !strong && (frame.level > floor * 1.2 || hf > dull * 1.35) && frame.t - this.lastSoft > 0.1;
       }
       if (strong) this.lastAttack = frame.t;
       else if (soft) this.lastSoft = frame.t;
