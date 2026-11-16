@@ -110,7 +110,9 @@
           const win = await load(`level=${level}&seed=${seed}`, w, h);
           const f = layoutFacts(win);
           assertOneScreen(f, `level ${level}`);
-          if (w >= 1024) expect(f.fits && f.innerScroll <= 1, `level ${level}: score does not fit the pane (zoom ${f.zoom})`);
+          // up to Grade 4 the whole piece fits on larger screens; denser two-hand pieces from
+          // Grade 5 may scroll inside the score pane (never the page - asserted above)
+          if (w >= 1024 && level <= 4) expect(f.fits && f.innerScroll <= 1, `level ${level}: score does not fit the pane (zoom ${f.zoom})`);
           seen.push(f.zoom);
         }
         return `zoom ${seen.join(', ')}`;
@@ -178,6 +180,17 @@
       const r = await attempt(win, {}, 60);
       expect(r.correct === r.total, `${r.correct}/${r.total} ${JSON.stringify(r.notes.filter((n) => n.status !== 'correct'))}`);
       return `${r.correct}/${r.total}`;
+    });
+
+    await check('Hands together: Perform and Pitch follow both hands', async () => {
+      let win = await load('level=5&seed=6&sim=1&mode=perform');
+      expect(win.__pv.state.score.measures.some((m) => m.acc), 'expected a two-hand piece');
+      const r = await attempt(win, {}, 120);
+      expect(r.pitchScore >= 0.97 && r.rhythmScore >= 0.97, `perform: pitch ${r.pitchScore}, rhythm ${r.rhythmScore}, ${JSON.stringify(r.counts)}`);
+      win = await load('level=4&seed=2&sim=1&mode=pitch');
+      const p = await attempt(win, {}, 120);
+      expect(p.correct >= Math.ceil(p.total * 0.97), `pitch step: ${p.correct}/${p.total} ${JSON.stringify(p.notes.filter((n) => n.status !== 'correct').slice(0, 4))}`);
+      return `perform ${Math.round(r.pitchScore * 100)}% / ${Math.round(r.rhythmScore * 100)}%, pitch step ${p.correct}/${p.total}`;
     });
 
     await check('long piece scrolls its own pane to follow the music', async () => {

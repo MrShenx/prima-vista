@@ -3,7 +3,8 @@
 import { suite, test, assert, equal, near } from './harness.js';
 import { PitchDetector, PitchStream, NoteSegmenter, isVoiced } from '../js/pitch.js';
 import { OnsetDetector, assessRhythm } from '../js/onset.js';
-import { PitchFollower, assessPerformance, expectedNotes, buildFeedback } from '../js/assess.js';
+import { PitchFollower, assessPerformance, expectedNotes, buildFeedback, chordAttackEvents } from '../js/assess.js';
+import { SpectrumStream } from '../js/chord.js';
 import { generateScore } from '../js/generator.js';
 import { LIBRARY } from '../js/library.js';
 import { midiToFreq } from '../js/theory.js';
@@ -396,21 +397,43 @@ function perform(score, { fs = 48000, tempoRatio = 1, latency = 0.08, wrong = {}
     const t = (n.start + exp.pickupSec) * tempoRatio + (shift[i] || 0);
     const next = exp.notes[i + 1];
     const gap = next ? (next.start - n.start) * tempoRatio : n.dur * tempoRatio;
-    events.push({ t, midi: wrong[i] !== undefined ? wrong[i] : n.midi, dur: Math.min(n.dur * tempoRatio, gap) * 0.93 });
+    // every note struck at this moment: the melody is released before the next note, the
+    // accompanying hand holds its notes for their written length
+    for (const p of n.parts) {
+      const mel = p.midi === n.midi;
+      events.push({ t, midi: mel && wrong[i] !== undefined ? wrong[i] : p.midi, dur: (mel ? Math.min(p.dur * tempoRatio, gap) : p.dur * tempoRatio) * 0.93, amp: mel ? 0.3 : 0.22 });
+    }
   });
   const { samples, lead } = render(fs, events, { overlap });
   const pitch = new PitchStream(fs);
   const onset = new OnsetDetector(fs);
+  const both = score.measures.some((m) => m.acc);
+  const spec = both ? new SpectrumStream(fs) : null;
   const frames = [];
   const onsets = [];
+  const spectra = [];
   for (let i = 0; i < samples.length; i += 512) {
     const part = samples.subarray(i, Math.min(samples.length, i + 512));
     for (const f of pitch.push(part, i)) frames.push(f);
     for (const o of onset.push(part, i)) onsets.push(o.t);
+    if (spec) for (const f of spec.push(part, i)) spectra.push(f);
   }
   // the app's clock: note time 0 was scheduled at `lead + pickup` but the sound arrives `latency` later
   const anchor = lead + exp.pickupSec - latency;
-  return { exp, frames, onsets, anchor };
+  return { exp, frames, onsets, anchor, spectra: both ? spectra : null };
+}
+
+// The Pitch step as the app runs it: the single-pitch path for one hand, onsets plus the
+// chord-aware check when both hands play.
+function pitchStep(exp, { frames, onsets, spectra }) {
+  const follower = new PitchFollower(exp.notes);
+  if (spectra) {
+    for (const t of onsets) for (const e of chordAttackEvents(follower, spectra, t)) follower.onEvent(e);
+  } else {
+    const seg = new NoteSegmenter();
+    for (const f of frames) for (const e of seg.push(f)) follower.onEvent(e);
+  }
+  return follower;
 }
 
 suite('end to end (score → synthesised piano → detectors → assessment)', () => {
@@ -418,16 +441,14 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
     test(`Level ${levelId}: accurate performances of generated pieces score ≥ 97% on pitch and rhythm`, () => {
       for (const seed of [11, 23]) {
         const score = generateScore(levelId, { seed });
-        const { exp, frames, onsets, anchor } = perform(score, { fs: seed === 11 ? 48000 : 44100 });
-        const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
+        const take = perform(score, { fs: seed === 11 ? 48000 : 44100 });
+        const { exp, frames, onsets, anchor, spectra } = take;
+        const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
         assert(res.pitchScore >= 0.97, `${score.id} pitch ${res.pitchScore.toFixed(3)} ${JSON.stringify(res.notes.filter((n) => n.pitch !== 'correct').slice(0, 3))}`);
         assert(res.rhythmScore >= 0.97, `${score.id} rhythm ${res.rhythmScore.toFixed(3)} ${JSON.stringify(res.counts)}`);
 
         // the same audio through the Pitch step
-        const seg = new NoteSegmenter();
-        const follower = new PitchFollower(exp.notes);
-        for (const f of frames) for (const e of seg.push(f)) follower.onEvent(e);
-        const sum = follower.summary();
+        const sum = pitchStep(exp, take).summary();
         assert(sum.correct >= Math.ceil(sum.total * 0.97), `${score.id} pitch step ${sum.correct}/${sum.total} ${JSON.stringify(sum.notes.filter((n) => n.status !== 'correct').slice(0, 3))}`);
       }
     });
@@ -446,8 +467,9 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
     const score = generateScore(3, { seed: 5 });
     const exp0 = expectedNotes(score);
     const wrong = { 3: exp0.notes[3].midi + 2, 9: exp0.notes[9].midi - 1, 14: exp0.notes[14].midi + 12 };
-    const { exp, frames, onsets, anchor } = perform(score, { wrong });
-    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
+    const take = perform(score, { wrong });
+    const { exp, frames, onsets, anchor, spectra } = take;
+    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
     const flagged = res.notes.filter((n) => n.pitch !== 'correct').map((n) => n.index);
     equal(flagged.join(','), '3,9,14');
     equal(res.notes[3].heard, wrong[3]);
@@ -457,18 +479,15 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
     equal(fb.slips.length, 3);
 
     // Pitch step on the same take: three notes are not matched first time
-    const seg = new NoteSegmenter();
-    const follower = new PitchFollower(exp.notes);
-    for (const f of frames) for (const e of seg.push(f)) follower.onEvent(e);
-    assert(follower.summary().correct < exp.notes.length, 'pitch step notices');
+    assert(pitchStep(exp, take).summary().correct < exp.notes.length, 'pitch step notices');
   });
 
   test('rhythm errors are pinpointed while pitch stays 100%', () => {
     const score = generateScore(2, { seed: 8 });
     const exp0 = expectedNotes(score);
     const k = Math.min(5, exp0.notes.length - 2);
-    const { exp, frames, onsets, anchor } = perform(score, { shift: { [k]: 0.17 } });
-    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
+    const { exp, frames, onsets, anchor, spectra } = perform(score, { shift: { [k]: 0.17 } });
+    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
     equal(res.notes[k].rhythm, 'late');
     equal(res.pitchScore, 1);
     equal(res.notes.filter((n) => n.rhythm !== 'ok').length, 1);
@@ -476,8 +495,8 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
 
   test('a slower but steady performance keeps full marks and reports the tempo', () => {
     const score = generateScore(4, { seed: 31 });
-    const { exp, frames, onsets, anchor } = perform(score, { tempoRatio: 1.18 });
-    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
+    const { exp, frames, onsets, anchor, spectra } = perform(score, { tempoRatio: 1.18 });
+    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
     assert(res.rhythmScore >= 0.97, `rhythm ${res.rhythmScore}`);
     assert(res.pitchScore >= 0.97, `pitch ${res.pitchScore}`);
     near(res.rhythm.ratio, 1.18, 0.03);
@@ -485,8 +504,8 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
 
   test('a skipped note is reported missed', () => {
     const score = generateScore(1, { seed: 4 });
-    const { exp, frames, onsets, anchor } = perform(score, { skip: [4] });
-    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
+    const { exp, frames, onsets, anchor, spectra } = perform(score, { skip: [4] });
+    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
     equal(res.notes[4].rhythm, 'missed');
     equal(res.notes[4].pitch, 'missed');
     equal(res.counts.pitchCorrect, exp.notes.length - 1);
@@ -494,8 +513,8 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
 
   test('finger-legato playing is still assessed correctly', () => {
     const score = generateScore(3, { seed: 17 });
-    const { exp, frames, onsets, anchor } = perform(score, { overlap: 0.06 });
-    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
+    const { exp, frames, onsets, anchor, spectra } = perform(score, { overlap: 0.06 });
+    const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
     assert(res.pitchScore >= 0.9, `pitch ${res.pitchScore} ${JSON.stringify(res.notes.filter((n) => n.pitch !== 'correct').slice(0, 4))}`);
     assert(res.rhythmScore >= 0.95, `rhythm ${res.rhythmScore}`);
   });

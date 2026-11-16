@@ -133,6 +133,9 @@ body[data-view='practice'] main { flex: 1; min-height: 0; width: 100%; display: 
 .pv-mark { font: 700 13px var(--sans); }
 .pv-mark.warn { fill: var(--warn); }
 .pv-mark.bad { fill: var(--bad); }
+/* expression marks drawn between the staves */
+.pv-dyn { font: italic 700 15px 'Times New Roman', Times, serif; fill: #000; letter-spacing: 0.02em; }
+.pv-hairpin { fill: none; stroke: #000; stroke-width: 1.1; }
 
 .overlay { position: absolute; top: 10px; right: 14px; z-index: 3; pointer-events: none; display: flex; align-items: baseline; gap: 9px; background: var(--ink); color: #fff; border-radius: 12px; padding: 7px 14px; box-shadow: 0 12px 28px -14px rgba(0, 0, 0, 0.5); }
 .overlay-kicker { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.7; }

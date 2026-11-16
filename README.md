@@ -13,6 +13,12 @@ browser and never leaves the device.
   hand position and rhythmic vocabulary follow the cumulative sight-reading parameters ABRSM
   publishes, mapped to the AMEB grade of the same number (AMEB sets its tests "within the
   limits of the technical standard of the grade" and has no test at Preliminary).
+- **Hands together and expression, as in AMEB-style material** — from Grade 3 some phrases,
+  and from Grade 4 most of the piece, put a melody over an accompaniment in the other hand
+  (held notes and dyads, waltz and oom-pah basses; broken-chord and Alberti figures from
+  Grade 5; walking basses and the tune in the left hand from Grade 6). The chords are chosen
+  to fit the melody, with I/V phrase endings and a V–I close. Pieces carry a character word,
+  dynamics, hairpins, slurs, staccato, and from Grade 5 accents.
 - **New pieces on demand** — a rule-based composer (`js/generator.js`) builds each piece from
   phrases, a recurring rhythmic motif, stepwise melody with recovered leaps, a raised leading
   note in minor keys and a proper cadence.
@@ -31,8 +37,11 @@ The research and teaching sources behind these choices are listed on the app's *
 
 ## Limits you should know about
 
-- Pitch detection hears **one note at a time**. Pieces are therefore a single line passed
-  between the hands; hands-together and chordal reading are not assessed.
+- Pitch detection hears **one note at a time**. For hands-together pieces (`js/chord.js`) each
+  attack is instead checked against the score: the written melody note (or the bass, where
+  only the accompaniment moves) must explain the new sound better than its neighbours. The
+  other notes of a chord are not marked individually, and an octave-below slip passes.
+- Dynamics and articulation are shown in the score but not assessed.
 - Play **without the sustain pedal**, with the device near the piano, in a quiet room.
 - Leave "Click while playing" off unless you use headphones, or the microphone hears the click.
 - Detection has been verified with synthesised piano tone (see below), not yet against a
@@ -50,7 +59,7 @@ Then open <http://localhost:8770>. Microphone access needs `https://` or `localh
 
 ## Tests
 
-**Unit suite** — 71 tests cover the theory helpers, the generator's rules at every level
+**Unit suite** — 74 tests cover the theory helpers, the generator's rules at every level
 (400 pieces per level), the library, pitch detection on every piano note C2–C7, onset
 detection, rhythm scoring, and full round trips (score → synthesised piano audio → detectors
 → assessment) including deliberate wrong notes, late notes, skipped notes, tempo changes,
@@ -90,6 +99,7 @@ through the same audio-capture path — useful for checking a deployment end to 
 | `js/library.js` | Public-domain melodies |
 | `js/notation.js` | Engraving (VexFlow, loaded from a CDN) |
 | `js/pitch.js` | **Pitch detection** (McLeod pitch method) and note segmentation |
+| `js/chord.js` | **Chord-aware pitch check** for hands-together pieces (score-informed) |
 | `js/onset.js` | **Rhythm detection** (spectral-flux onsets) and rhythm scoring |
 | `js/assess.js` | Turns detector output into feedback |
 | `js/audio.js`, `js/capture-worklet.js` | Microphone capture, metronome, playback |

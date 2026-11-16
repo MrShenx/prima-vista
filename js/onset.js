@@ -8,7 +8,7 @@
 //
 // Nothing in this file knows which notes were played.
 
-function makeFft(n) {
+export function makeFft(n) {
   const levels = Math.log2(n) | 0;
   const rev = new Uint32Array(n);
   for (let i = 0; i < n; i++) {

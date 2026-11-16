@@ -8,7 +8,8 @@ import { renderScore } from './notation.js';
 import { AudioEngine } from './audio.js';
 import { PitchStream, NoteSegmenter, isVoiced } from './pitch.js';
 import { OnsetDetector } from './onset.js';
-import { PitchFollower, assessPerformance, assessRhythm, expectedNotes, buildFeedback } from './assess.js';
+import { SpectrumStream, settleTime } from './chord.js';
+import { PitchFollower, assessPerformance, assessRhythm, expectedNotes, buildFeedback, chordAttackEvents } from './assess.js';
 import { store, levelStats, overall } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -85,19 +86,30 @@ const COUNTING = {
   '12/8': 'four beats of three quavers', '5/8': 'quavers grouped 3 + 2', '7/8': 'quavers grouped 2 + 2 + 3',
 };
 
+const hasAccompaniment = (score) => score.measures.some((m) => m.acc);
+
+const DYNAMIC_WORDS = { pp: 'very soft', p: 'soft', mp: 'moderately soft', mf: 'moderately loud', f: 'loud', ff: 'very loud' };
+
 // The scan checklist asks questions; each answer stays hidden until the student asks for it.
 function buildScan(score) {
   const key = keyInfo(score.key);
   const meter = meterInfo(score.time);
-  const { notes } = flattenScore(score);
+  const { notes: all } = flattenScore(score);
+  const notes = all.filter((n) => n.melodic);
   const events = score.measures.flatMap((m) => m.events);
+  const accEvents = score.measures.flatMap((m) => (m.acc ? m.acc.events : []));
   const items = [];
   items.push(['What key is it in? Which notes does the key signature change?', `<strong>${key.label}</strong> — ${describeSignature(key)}${key.mode === 'minor' ? '; expect a raised 7th' : ''}.`]);
   items.push(['What is the time signature? How will you count it?', `<strong>${meter.key}</strong> — ${COUNTING[meter.key]}${score.pickupTicks ? '. It starts on an upbeat' : ''}.`]);
 
   const hands = [];
+  const sounding = [];
+  for (const m of score.measures) {
+    for (const e of m.events) if (!e.rest) sounding.push({ hand: m.hand, midi: e.midi, pitch: e.pitch });
+    for (const e of m.acc ? m.acc.events : []) e.chord.forEach((p, i) => sounding.push({ hand: m.acc.hand, midi: e.midis[i], pitch: p }));
+  }
   for (const hand of ['R', 'L']) {
-    const mine = notes.filter((n) => n.hand === hand);
+    const mine = sounding.filter((n) => n.hand === hand);
     if (!mine.length) continue;
     const lo = mine.reduce((a, b) => (b.midi < a.midi ? b : a));
     const hi = mine.reduce((a, b) => (b.midi > a.midi ? b : a));
@@ -109,10 +121,24 @@ function buildScan(score) {
     }
   }
   const first = notes[0];
-  items.push(['Which hand starts, and on which note? Where does each hand sit?', `The <strong>${first.hand === 'R' ? 'right' : 'left'} hand</strong> starts on ${pitchLabel(first.pitch)}. ${hands.join('; ')}.`]);
+  const barNo = (mi) => mi + (score.pickupTicks ? 0 : 1);
+  const together = score.measures.map((m, i) => (m.acc ? barNo(i) : null)).filter((x) => x !== null);
+  let togetherText = '';
+  if (together.length) {
+    const throughout = together.length === score.measures.filter((m) => !m.pickup).length;
+    const runs = [];
+    for (const b of together) {
+      const r = runs[runs.length - 1];
+      if (r && b === r[1] + 1) r[1] = b;
+      else runs.push([b, b]);
+    }
+    const lhMelody = score.measures.some((m) => m.acc && m.acc.hand === 'R');
+    togetherText = ` ${throughout ? 'Both hands play throughout' : `Both hands play in bars ${runs.map(([a, z]) => (a === z ? a : `${a}–${z}`)).join(', ')}`}${lhMelody ? '; in places the tune moves to the left hand under right-hand chords' : ''}.`;
+  }
+  items.push(['Which hand starts, and on which note? Where does each hand sit?', `The <strong>${first.hand === 'R' ? 'right' : 'left'} hand</strong> starts on ${pitchLabel(first.pitch)}. ${hands.join('; ')}.${togetherText}`]);
 
   const watch = [];
-  const accidentals = events.filter((e) => !e.rest && e.pitch.a !== key.sig[e.pitch.l]).length;
+  const accidentals = events.filter((e) => !e.rest && e.pitch.a !== key.sig[e.pitch.l]).length + accEvents.filter((e) => !e.rest && e.chord.some((p) => p.a !== key.sig[p.l])).length;
   if (accidentals) watch.push(`${accidentals} accidental${accidentals > 1 ? 's' : ''}`);
   if (events.some((e) => e.tie)) watch.push('ties');
   if (events.some((e) => e.ticks === 72 || e.ticks === 36) && !meter.compound) watch.push('dotted rhythms');
@@ -122,14 +148,31 @@ function buildScan(score) {
   let leaps = 0;
   for (let i = 1; i < notes.length; i++) if (notes[i].hand === notes[i - 1].hand && Math.abs(notes[i].midi - notes[i - 1].midi) >= 5) leaps++;
   if (leaps) watch.push(`${leaps} leap${leaps > 1 ? 's' : ''} of a fourth or more`);
-  items.push(['Trace the shape: steps, skips, repeats. What else must you watch for?', watch.length ? `Watch for ${watch.join(', ')}.` : 'Nothing unusual — steps, small skips and repeated notes.']);
+  const shapeAnswer = watch.length ? `Watch for ${watch.join(', ')}.` : 'Nothing unusual — steps, small skips and repeated notes.';
+
+  const ex = score.expression;
+  if (ex && (ex.character || ex.dynamics.length > 1 || ex.hairpins.length || ex.slurs.length || ex.artics.length)) {
+    const parts = [];
+    if (ex.character) parts.push(`<strong>${ex.character}</strong>`);
+    const marks = ex.dynamics.map((d) => d.mark);
+    if (marks.length) parts.push(`starts <em>${marks[0]}</em> (${DYNAMIC_WORDS[marks[0]]})${marks.length > 1 ? `, then ${marks.slice(1).map((m) => `<em>${m}</em>`).join(', ')}` : ''}`);
+    const cresc = ex.hairpins.filter((h) => h.type === 'cresc').length;
+    const dim = ex.hairpins.length - cresc;
+    if (cresc || dim) parts.push([cresc ? `${cresc} crescendo${cresc > 1 ? 's' : ''}` : '', dim ? `${dim} diminuendo${dim > 1 ? 's' : ''}` : ''].filter(Boolean).join(' and '));
+    const kinds = new Set(ex.artics.map((a) => a.type));
+    const art = [ex.slurs.length ? 'slurs' : '', kinds.has('a.') ? 'staccato' : '', kinds.has('a>') ? 'accents' : '', kinds.has('a-') ? 'tenuto' : ''].filter(Boolean);
+    if (art.length) parts.push(art.join(', '));
+    items.push(['Trace the shape, then read the markings. What must you watch for?', `${shapeAnswer} Markings: ${parts.join('; ')}.`]);
+  } else {
+    items.push(['Trace the shape: steps, skips, repeats. What else must you watch for?', shapeAnswer]);
+  }
 
   let busiest = 0;
+  const busy = (m) => m.events.length + (m.acc ? m.acc.events.length : 0);
   score.measures.forEach((m, i) => {
-    if (m.events.length > score.measures[busiest].events.length) busiest = i;
+    if (busy(m) > busy(score.measures[busiest])) busiest = i;
   });
-  const barNo = busiest + (score.pickupTicks ? 0 : 1);
-  items.push(['Which bar looks hardest? Hear its rhythm in your head and choose a tempo you can keep.', `Bar ${Math.max(1, barNo)} is the busiest.`]);
+  items.push(['Which bar looks hardest? Hear its rhythm in your head and choose a tempo you can keep.', `Bar ${Math.max(1, barNo(busiest))} is the busiest.`]);
   $('scanList').innerHTML = items.map(([q, a]) => `<li><span class="q">${q}</span><button class="reveal" type="button" aria-expanded="false">Check</button><span class="a" hidden>${a}</span></li>`).join('');
 }
 
@@ -350,7 +393,10 @@ function simulatedNotes(exp) {
     const shift = (sim.shift && sim.shift[i]) || 0;
     const next = exp.notes[i + 1];
     const gap = next ? next.start - n.start : n.dur;
-    out.push({ midi: sim.wrong && sim.wrong[i] !== undefined ? sim.wrong[i] : n.midi, start: n.start * ratio + shift, dur: Math.min(n.dur, gap) * ratio });
+    const midi = sim.wrong && sim.wrong[i] !== undefined ? sim.wrong[i] : n.midi;
+    // the melody note is released before the next one; accompanying notes are held
+    const parts = (n.parts || [n]).map((p) => (p.midi === n.midi ? { midi, dur: Math.min(p.dur, gap) * ratio } : { midi: p.midi, dur: p.dur * ratio }));
+    out.push({ midi, start: n.start * ratio + shift, dur: Math.min(n.dur, gap) * ratio, parts });
   });
   return out;
 }
@@ -429,6 +475,9 @@ async function startTimed(kind) {
   const sr = engine.sampleRate;
   const onset = new OnsetDetector(sr);
   const pitch = kind === 'perform' ? new PitchStream(sr) : null;
+  // with both hands, pitch is judged by the chord-aware check (chord.js)
+  const spec = kind === 'perform' && hasAccompaniment(score) ? new SpectrumStream(sr) : null;
+  run.spectra = spec ? [] : null;
   if (!useTap) {
     await engine.ensureCapture();
     run.unsub = engine.onAudio((samples, start) => {
@@ -440,6 +489,7 @@ async function startTimed(kind) {
           if (f.t >= listenFrom) $('heardNote').textContent = isVoiced(f) ? midiName(f.note, preferFlats()) : '—';
         }
       }
+      if (spec) for (const f of spec.push(samples, start)) if (f.end >= listenFrom - 0.3) run.spectra.push(f);
     });
   }
   run.tapNow = () => {
@@ -499,7 +549,7 @@ async function startTimed(kind) {
     if (kind === 'rhythm') {
       result = assessRhythm(exp.notes.map((n) => n.start), onsets.map((t) => t - zero), { beatSec: exp.beatSec, anchor: exp.notes[0].start });
     } else {
-      result = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor: zero });
+      result = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor: zero, spectra: run.spectra });
     }
     showResult(kind, exp, result);
   };
@@ -530,6 +580,12 @@ async function startPitch() {
   const pitch = new PitchStream(engine.sampleRate);
   const seg = new NoteSegmenter();
   const follower = new PitchFollower(exp.notes);
+  // both hands: onsets + the chord-aware check instead of following a single pitch
+  const both = hasAccompaniment(score);
+  const onset = both ? new OnsetDetector(engine.sampleRate) : null;
+  const spec = both ? new SpectrumStream(engine.sampleRate) : null;
+  const spectra = [];
+  const queue = [];
   const handle = state.handle;
   handle.setCurrent(exp.notes[0].refs);
   showOverlay('', 'Listening');
@@ -542,38 +598,53 @@ async function startPitch() {
   };
   run.finish = finish;
 
+  const apply = (ev) => {
+    const res = follower.onEvent(ev);
+    if (!res) return;
+    if (res.type === 'correct') {
+      handle.setState(exp.notes[res.index].refs, res.firstTry ? 'n-ok' : 'n-warn');
+      setStatus(res.firstTry ? '' : 'Found it — keep going.');
+    } else if (res.type === 'resync') {
+      for (let m = res.from; m < res.from + res.skipped; m++) handle.setState(exp.notes[m].refs, 'n-bad');
+      handle.setState(exp.notes[res.index - 1].refs, 'n-ok');
+      handle.setState(exp.notes[res.index].refs, 'n-ok');
+      setStatus('Carrying on from where you are.');
+    } else if (res.type === 'wrong') {
+      setStatus(`Heard ${midiName(res.midi, preferFlats())} — look again at the highlighted note.`, true);
+    }
+    if (follower.done) {
+      handle.setCurrent(null);
+      run.timer = setTimeout(finish, 500);
+    } else {
+      handle.setCurrent(exp.notes[follower.index].refs);
+      follow(exp.notes[follower.index].measure);
+    }
+  };
+
   run.unsub = engine.onAudio((samples, start) => {
     $('meterFill').style.width = `${pct(levelFromSamples(samples))}%`;
     for (const f of pitch.push(samples, start)) {
       $('heardNote').textContent = isVoiced(f) ? midiName(f.note, preferFlats()) : '—';
-      for (const ev of seg.push(f)) {
-        const res = follower.onEvent(ev);
-        if (!res) continue;
-        if (res.type === 'correct') {
-          handle.setState(exp.notes[res.index].refs, res.firstTry ? 'n-ok' : 'n-warn');
-          setStatus(res.firstTry ? '' : 'Found it — keep going.');
-        } else if (res.type === 'resync') {
-          for (let m = res.from; m < res.from + res.skipped; m++) handle.setState(exp.notes[m].refs, 'n-bad');
-          handle.setState(exp.notes[res.index - 1].refs, 'n-ok');
-          handle.setState(exp.notes[res.index].refs, 'n-ok');
-          setStatus('Carrying on from where you are.');
-        } else if (res.type === 'wrong') {
-          setStatus(`Heard ${midiName(res.midi, preferFlats())} — look again at the highlighted note.`, true);
-        }
-        if (follower.done) {
-          handle.setCurrent(null);
-          run.timer = setTimeout(finish, 500);
-        } else {
-          handle.setCurrent(exp.notes[follower.index].refs);
-          follow(exp.notes[follower.index].measure);
-        }
-      }
+      if (!both) for (const ev of seg.push(f)) apply(ev);
+    }
+    if (!both) return;
+    for (const o of onset.push(samples, start)) queue.push(o.t);
+    for (const f of spec.push(samples, start)) spectra.push(f);
+    if (!spectra.length) return;
+    const last = spectra[spectra.length - 1].end;
+    while (spectra.length && spectra[0].end < last - 3) spectra.shift();
+    // judge each attack once enough sound after it has been analysed
+    while (queue.length && !follower.done) {
+      const cur = exp.notes[follower.index];
+      if (last < queue[0] + settleTime(spectra, Math.min(...cur.midis))) break;
+      const t = queue.shift();
+      for (const ev of chordAttackEvents(follower, spectra, t, queue.length ? queue[0] : Infinity)) apply(ev);
     }
   });
 
   if (state.sim) {
     // a steady simulated read-through, one note every 0.6 s
-    const notes = simulatedNotes(exp).map((n, i) => ({ ...n, start: i * 0.6, dur: 0.5 }));
+    const notes = simulatedNotes(exp).map((n, i) => ({ ...n, start: i * 0.6, dur: 0.5, parts: n.parts.map((p) => ({ ...p, dur: 0.5 })) }));
     await engine.playNotes(notes, engine.now() + 0.3, { intoCapture: true, audible: !state.sim.silent });
   }
 }

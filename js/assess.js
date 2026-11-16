@@ -10,6 +10,7 @@ import { flattenScore } from './generator.js';
 import { meterInfo, secondsPerTick, midiName, keyInfo } from './theory.js';
 import { assessRhythm } from './onset.js';
 import { dominantPitch } from './pitch.js';
+import { checkAttack } from './chord.js';
 
 export { assessRhythm };
 
@@ -24,6 +25,7 @@ export function expectedNotes(score, tempo = score.tempo) {
     ...n,
     start: (n.startTick - lead) * spt,
     dur: n.durTicks * spt,
+    parts: n.parts.map((p) => ({ midi: p.midi, dur: p.durTicks * spt, hand: p.hand })),
   }));
   return {
     notes,
@@ -37,6 +39,10 @@ export function expectedNotes(score, tempo = score.tempo) {
 }
 
 // ------------------------------------------------------------------ pitch step
+
+// The detector hears one pitch at a time. When both hands strike together, any of the struck
+// notes counts as the right one.
+const accepts = (note, midi) => (note.midis ? note.midis.includes(midi) : note.midi === midi);
 
 export class PitchFollower {
   constructor(notes) {
@@ -55,12 +61,12 @@ export class PitchFollower {
   // Feed NoteSegmenter events. Returns { type: 'correct' | 'wrong', index, midi } or null.
   onEvent(ev) {
     if (this.done) return null;
-    const expected = this.notes[this.index].midi;
+    const expected = this.notes[this.index];
     // a weak re-attack only matters when the score really does repeat that note
-    if (ev.soft && ev.midi !== expected) return null;
+    if (ev.soft && !accepts(expected, ev.midi)) return null;
     if (ev.type === 'on') {
       const fresh = ev.attack || ev.midi !== this.lastMatched;
-      if (ev.midi === expected && fresh) {
+      if (accepts(expected, ev.midi) && fresh) {
         const res = this.results[this.index];
         res.status = res.wrong.length ? 'corrected' : 'correct';
         const index = this.index++;
@@ -80,7 +86,7 @@ export class PitchFollower {
             const a = this.notes[this.index + k];
             const b = this.notes[this.index + k + 1];
             if (!a || !b) break;
-            if (a.midi !== prev || b.midi !== ev.midi) continue;
+            if (!accepts(a, prev) || !accepts(b, ev.midi)) continue;
             const from = this.index;
             for (let m = from; m < from + k; m++) {
               this.results[m].status = 'skipped';
@@ -100,7 +106,7 @@ export class PitchFollower {
       this.pending = fresh ? ev : null;
       return null;
     }
-    if (ev.type === 'hold' && this.pending && this.pending.midi === ev.midi && ev.midi !== expected) {
+    if (ev.type === 'hold' && this.pending && this.pending.midi === ev.midi && !accepts(expected, ev.midi)) {
       this.pending = null;
       const res = this.results[this.index];
       if (res.wrong[res.wrong.length - 1] !== ev.midi) res.wrong.push(ev.midi);
@@ -132,13 +138,35 @@ export class PitchFollower {
   }
 }
 
+// Pitch step with both hands: the single-pitch detector cannot follow chords, so each attack
+// found by the onset detector is checked against the highlighted moment (and the next three,
+// in case the player has moved on). Returns NoteSegmenter-style events for PitchFollower.
+export function chordAttackEvents(follower, spectra, t, until = Infinity) {
+  if (follower.done) return [];
+  let heard = null;
+  for (let k = 0; k <= 3; k++) {
+    const note = follower.notes[follower.index + k];
+    if (!note) break;
+    const res = checkAttack(spectra, t, note.midi, note.midis || [note.midi], until);
+    if (!res.clear) return [];
+    if (res.correct) return [{ type: 'on', midi: note.midi, t, attack: true }];
+    if (k === 0) {
+      if (res.heard === null) return [];
+      heard = res.heard;
+    }
+  }
+  return [{ type: 'on', midi: heard, t, attack: true }, { type: 'hold', midi: heard, t }];
+}
+
 // ------------------------------------------------------------------ perform step
 
 // notes:  expectedNotes(...).notes
 // onsets: onset times (seconds, same clock as the pitch frames)
 // frames: pitch frames from PitchStream
 // anchor: time on that clock at which note time 0 (the first full barline) was scheduled
-export function assessPerformance(notes, onsets, frames, { beatSec, anchor = null } = {}) {
+// spectra: SpectrumStream frames - when given (pieces with both hands), each note is checked
+//          with the chord-aware test instead of the single-pitch detector
+export function assessPerformance(notes, onsets, frames, { beatSec, anchor = null, spectra = null } = {}) {
   const expected = notes.map((n) => n.start);
   const first = expected.length ? expected[0] : 0;
   const rhythm = assessRhythm(expected, onsets, { beatSec, anchor: anchor === null ? null : anchor + first });
@@ -148,7 +176,19 @@ export function assessPerformance(notes, onsets, frames, { beatSec, anchor = nul
   for (const r of rhythm.notes) {
     const note = notes[r.index];
     const item = { index: r.index, rhythm: r.status, dev: r.dev, hesitation: !!r.hesitation, pitch: 'missed', heard: null };
-    if (r.onset !== null) {
+    if (r.onset !== null && spectra) {
+      const next = played.find((t) => t > r.onset + 1e-6);
+      const res = checkAttack(spectra, r.onset, note.midi, note.midis || [note.midi], next === undefined ? Infinity : next);
+      if (res.correct) {
+        item.pitch = 'correct';
+        item.heard = note.midi;
+      } else if (res.heard === null) {
+        item.pitch = 'unclear';
+      } else {
+        item.pitch = 'wrong';
+        item.heard = res.heard;
+      }
+    } else if (r.onset !== null) {
       const next = played.find((t) => t > r.onset + 1e-6);
       const limit = Math.min(next === undefined ? Infinity : next, r.onset + Math.max(0.25, note.dur * rhythm.ratio));
       // prefer frames whose analysis window lies wholly inside the note
@@ -158,7 +198,7 @@ export function assessPerformance(notes, onsets, frames, { beatSec, anchor = nul
         item.pitch = 'unclear';
       } else {
         item.heard = dom.midi;
-        item.pitch = dom.midi === note.midi ? 'correct' : 'wrong';
+        item.pitch = accepts(note, dom.midi) ? 'correct' : 'wrong';
       }
     }
     if (item.pitch === 'correct') pitchCorrect++;

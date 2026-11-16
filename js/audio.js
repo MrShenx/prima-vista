@@ -159,7 +159,8 @@ export class AudioEngine {
     for (const d of dest || [this.master]) out.connect(d);
   }
 
-  // Plays notes [{ start, dur, midi }] with time 0 at `zero`. If `intoCapture` is true the
+  // Plays notes [{ start, dur, midi, parts? }] with time 0 at `zero` (`parts`: every pitch
+  // struck at that moment, each with its own length). If `intoCapture` is true the
   // sound is also routed straight into the analysis chain - a simulated performance that
   // exercises exactly the same path as the microphone.
   async playNotes(notes, zero, { intoCapture = false, audible = true, gain = 0.28 } = {}) {
@@ -174,7 +175,11 @@ export class AudioEngine {
       }
       dest.push(this.simBus);
     }
-    for (const n of notes) this.note(n.midi, zero + n.start, Math.max(0.08, n.dur * 0.92), { gain, dest });
+    for (const n of notes) {
+      const parts = n.parts && n.parts.length ? n.parts : [n];
+      const g = parts.length > 1 ? gain * 0.7 : gain;
+      for (const p of parts) this.note(p.midi, zero + n.start, Math.max(0.08, p.dur * 0.92), { gain: g, dest });
+    }
   }
 
   stopAll() {

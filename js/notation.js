@@ -11,8 +11,25 @@ function eventWidth(ev) {
   return base + (ev.chromatic ? 8 : 0);
 }
 
+// Both hands share the bar's horizontal space: each moment needs the width of the wider of
+// the notes starting there.
+// (a moment where only the accompanying hand moves, under a held melody note, needs a little
+// less room than a new melody note)
 function minMeasureWidth(measure) {
-  return 16 + measure.events.reduce((sum, ev) => sum + eventWidth(ev), 0);
+  const at = new Map();
+  const add = (events, acc) => {
+    let t = 0;
+    for (const ev of events) {
+      const w = acc ? (at.has(t) ? eventWidth(ev) : 0.82 * eventWidth(ev)) + (ev.chord && ev.chord.length > 1 ? 2 : 0) : eventWidth(ev);
+      at.set(t, Math.max(at.get(t) || 0, w));
+      t += ev.ticks;
+    }
+  };
+  add(measure.events, false);
+  if (measure.acc) add(measure.acc.events, true);
+  let sum = 0;
+  for (const w of at.values()) sum += w;
+  return 16 + sum;
 }
 
 function beamGroups(VF, meter) {
@@ -43,8 +60,19 @@ function planSystems(measures, perLine) {
 }
 
 const SYSTEM_HEIGHT = 204; // logical units from one grand staff to the next
+const STAFF_GAP = 88; // treble stave to bass stave
+const EXPR_GAP = 12; // extra room between the staves for dynamics and hairpins
 const TOP = 26;
 const MARGIN = 14;
+const SVG_TEXT = (svg, x, y, text, cls) => {
+  const t = document.createElementNS(SVG_NS, 'text');
+  t.setAttribute('x', x);
+  t.setAttribute('y', y);
+  t.setAttribute('class', cls);
+  t.textContent = text;
+  svg.appendChild(t);
+  return t;
+};
 
 // Draws `score` to fit a box of availWidth x availHeight CSS pixels.
 //
@@ -67,8 +95,14 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
   const timeWidth = 34;
   const measures = score.measures;
   const mins = measures.map(minMeasureWidth);
-  const systemHeight = SYSTEM_HEIGHT;
-  const top = TOP;
+  const ex = score.expression || null;
+  const roomy = !!ex || measures.some((m) => m.acc);
+  const gap = STAFF_GAP + (roomy ? EXPR_GAP : 0);
+  const systemHeight = SYSTEM_HEIGHT + (roomy ? EXPR_GAP : 0);
+  const top = TOP + (ex && ex.character ? 4 : 0);
+  // articulation marks by note, to attach before formatting
+  const artic = new Map();
+  for (const a of ex ? ex.artics : []) artic.set(a.ref.join(':'), a.type);
 
   // candidate layouts: line lengths that divide the piece evenly, so phrases line up
   const fullBars = measures.filter((m) => !m.pickup).length;
@@ -114,6 +148,9 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
   svg.setAttribute('aria-label', `${score.title}, sheet music`);
 
   const noteRefs = measures.map(() => []); // [measure][event] -> { el, note, system }
+  const accRefs = measures.map(() => []); // the same for the accompanying hand
+  const refOf = (ref) => (ref[2] ? accRefs : noteRefs)[ref[0]] && (ref[2] ? accRefs : noteRefs)[ref[0]][ref[1]];
+  const systemEdges = []; // [system] -> { left, right } x range of the notes area
   const boxes = []; // [measure] -> { x, y, w, h } of the bar on the grand staff
   const systemOf = []; // [measure] -> system index
   const pendingTies = [];
@@ -136,14 +173,14 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
       const last = mi === measures.length - 1;
       const width = mins[mi] * stretch + (first ? lead : 0);
       const treble = new VF.Stave(x, y, width);
-      const bass = new VF.Stave(x, y + 88, width);
+      const bass = new VF.Stave(x, y + gap, width);
       if (first) {
         treble.addClef('treble').addKeySignature(key.vex);
         bass.addClef('bass').addKeySignature(key.vex);
         if (s === 0) {
           treble.addTimeSignature(meter.key);
           bass.addTimeSignature(meter.key);
-          treble.setTempo({ duration: meter.tempoUnit === 24 ? '8' : 'q', dots: meter.tempoUnit === 72 ? 1 : 0, bpm: tempo }, -12);
+          treble.setTempo({ ...(ex && ex.character ? { name: `${ex.character}\u00a0` } : {}), duration: meter.tempoUnit === 24 ? '8' : 'q', dots: meter.tempoUnit === 72 ? 1 : 0, bpm: tempo }, -12);
         } else if (barNumber > 1) {
           treble.setMeasure(barNumber);
         }
@@ -172,6 +209,11 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
           ? new VF.StaveNote({ keys: [ev.ticks >= 192 ? 'd/5' : 'b/4'], duration: dur })
           : new VF.StaveNote({ keys: [pitchVex(ev.pitch)], duration: dur, clef, auto_stem: true });
         if (d.dots) VF.Dot.buildAndAttach([note], { all: true });
+        const art = !ev.rest && artic.get(`${mi}:${active.length}`);
+        if (art) {
+          const up = note.getStemDirection() === VF.Stem.UP;
+          note.addModifier(new VF.Articulation(art).setPosition(up ? VF.Modifier.Position.BELOW : VF.Modifier.Position.ABOVE), 0);
+        }
         active.push(note);
         if (ev.tuplet) {
           run.push(note);
@@ -182,18 +224,35 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         }
       });
 
-      // the resting hand: a whole-bar rest (or a rest of the upbeat's length)
-      const restDur = measure.pickup ? DURATIONS[measure.ticks] : null;
-      const idle = restDur
-        ? new VF.StaveNote({ keys: ['b/4'], duration: `${restDur.vex}${restDur.dots ? 'd' : ''}r` })
-        : new VF.StaveNote({ keys: ['d/5'], duration: 'wr', align_center: true });
-      if (restDur && restDur.dots) VF.Dot.buildAndAttach([idle], { all: true });
+      // the other hand: its accompaniment, or a whole-bar rest (or a rest of the upbeat's length)
+      let other;
+      if (measure.acc) {
+        const accClef = measure.acc.hand === 'R' ? 'treble' : 'bass';
+        other = measure.acc.events.map((ev) => {
+          const d = DURATIONS[ev.ticks];
+          const dur = d.vex + (d.dots ? 'd' : '') + (ev.rest ? 'r' : '');
+          const note = ev.rest
+            ? new VF.StaveNote({ keys: ['b/4'], duration: dur })
+            : new VF.StaveNote({ keys: ev.chord.map(pitchVex), duration: dur, clef: accClef, auto_stem: true });
+          if (d.dots) VF.Dot.buildAndAttach([note], { all: true });
+          return note;
+        });
+      } else {
+        const restDur = measure.pickup ? DURATIONS[measure.ticks] : null;
+        const idle = restDur
+          ? new VF.StaveNote({ keys: ['b/4'], duration: `${restDur.vex}${restDur.dots ? 'd' : ''}r` })
+          : new VF.StaveNote({ keys: ['d/5'], duration: 'wr', align_center: true });
+        if (restDur && restDur.dots) VF.Dot.buildAndAttach([idle], { all: true });
+        other = [idle];
+      }
 
       const voiceOpts = { num_beats: meter.num, beat_value: meter.den };
       const vActive = new VF.Voice(voiceOpts).setMode(VF.Voice.Mode.SOFT).addTickables(active);
-      const vIdle = new VF.Voice(voiceOpts).setMode(VF.Voice.Mode.SOFT).addTickables([idle]);
+      const vIdle = new VF.Voice(voiceOpts).setMode(VF.Voice.Mode.SOFT).addTickables(other);
       VF.Accidental.applyAccidentals([vActive], key.vex);
+      if (measure.acc) VF.Accidental.applyAccidentals([vIdle], key.vex);
       const beams = VF.Beam.generateBeams(active, { groups: beamGroups(VF, meter), beam_rests: false, maintain_stem_directions: false });
+      if (measure.acc) beams.push(...VF.Beam.generateBeams(other, { groups: beamGroups(VF, meter), beam_rests: false, maintain_stem_directions: false }));
 
       const startX = Math.max(treble.getNoteStartX(), bass.getNoteStartX());
       treble.setNoteStartX(startX);
@@ -212,32 +271,51 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         noteRefs[mi][ei] = { el, note, system: s, x: note.getAbsoluteX ? note.getAbsoluteX() : x };
         if (ev.tie) pendingTies.push([mi, ei]);
       });
+      if (measure.acc) {
+        measure.acc.events.forEach((ev, ei) => {
+          const note = other[ei];
+          const el = (note.getSVGElement && note.getSVGElement()) || (note.attrs && note.attrs.el) || null;
+          if (el && !ev.rest) el.classList.add('pv-note');
+          accRefs[mi][ei] = { el, note, system: s, x: note.getAbsoluteX ? note.getAbsoluteX() : x };
+          if (ev.tie) pendingTies.push([mi, ei, 1]);
+        });
+      }
 
       systemOf[mi] = s;
-      boxes[mi] = { x: first ? startX - 6 : x, y: y + 32, w: first ? x + width - startX + 6 : width, h: 144 };
+      if (first) systemEdges[s] = { left: startX, right: x + width, y, trebleBottom: treble.getYForLine(4), bassTop: bass.getYForLine(0), notes: [] };
+      else systemEdges[s].right = x + width;
+      const melodyStaff = measure.hand === 'R' ? 'T' : 'B';
+      active.forEach((note) => systemEdges[s].notes.push({ note, staff: melodyStaff }));
+      if (measure.acc) other.forEach((note) => systemEdges[s].notes.push({ note, staff: melodyStaff === 'T' ? 'B' : 'T' }));
+      boxes[mi] = { x: first ? startX - 6 : x, y: y + 32, w: first ? x + width - startX + 6 : width, h: gap + 56 };
       x += width;
       if (!measure.pickup) barNumber++;
     });
   });
 
   // ties (a tie across a line break is drawn as two half ties)
-  for (const [mi, ei] of pendingTies) {
-    const from = noteRefs[mi][ei];
+  for (const [mi, ei, acc] of pendingTies) {
+    const refs = acc ? accRefs : noteRefs;
+    const list = (m) => (acc ? measures[m].acc && measures[m].acc.events : measures[m].events) || [];
+    const from = refs[mi][ei];
     let toM = mi;
     let toE = ei + 1;
-    if (toE >= measures[mi].events.length) {
+    if (toE >= list(mi).length) {
       toM = mi + 1;
       toE = 0;
     }
-    const to = noteRefs[toM] && noteRefs[toM][toE];
+    const to = refs[toM] && refs[toM][toE];
     if (!to) continue;
+    const idx = Array.from({ length: acc ? list(mi)[ei].chord.length : 1 }, (_, i) => i);
     if (from.system === to.system) {
-      new VF.StaveTie({ first_note: from.note, last_note: to.note, first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
+      new VF.StaveTie({ first_note: from.note, last_note: to.note, first_indices: idx, last_indices: idx }).setContext(ctx).draw();
     } else {
-      new VF.StaveTie({ first_note: from.note, last_note: null, first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
-      new VF.StaveTie({ first_note: null, last_note: to.note, first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
+      new VF.StaveTie({ first_note: from.note, last_note: null, first_indices: idx, last_indices: idx }).setContext(ctx).draw();
+      new VF.StaveTie({ first_note: null, last_note: to.note, first_indices: idx, last_indices: idx }).setContext(ctx).draw();
     }
   }
+
+  if (ex) drawExpression(VF, ctx, svg, ex, refOf, systemEdges, gap);
 
   const barBand = document.createElementNS(SVG_NS, 'rect');
   barBand.setAttribute('class', 'pv-bar');
@@ -269,8 +347,8 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     },
     // refs: [[measureIndex, eventIndex], ...] as stored on flattened notes
     setState(refs, cls) {
-      for (const [mi, ei] of refs) {
-        const ref = noteRefs[mi] && noteRefs[mi][ei];
+      for (const r of refs) {
+        const ref = refOf(r);
         if (!ref || !ref.el) continue;
         ref.el.classList.remove('n-ok', 'n-warn', 'n-bad', 'n-dim');
         if (cls) ref.el.classList.add(cls);
@@ -279,8 +357,8 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     setCurrent(refs) {
       svg.querySelectorAll('.n-current').forEach((el) => el.classList.remove('n-current'));
       if (!refs) return;
-      for (const [mi, ei] of refs) {
-        const ref = noteRefs[mi] && noteRefs[mi][ei];
+      for (const r of refs) {
+        const ref = refOf(r);
         if (ref && ref.el) ref.el.classList.add('n-current');
       }
     },
@@ -299,8 +377,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     },
     // small symbol under the system, below the given note
     mark(refs, text, cls) {
-      const [mi, ei] = refs[0];
-      const ref = noteRefs[mi] && noteRefs[mi][ei];
+      const ref = refOf(refs[0]);
       if (!ref || !ref.el) return;
       let bx;
       try {
@@ -311,7 +388,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
       }
       const t = document.createElementNS(SVG_NS, 'text');
       t.setAttribute('x', bx);
-      t.setAttribute('y', top + ref.system * systemHeight + 197);
+      t.setAttribute('y', top + ref.system * systemHeight + gap + 109);
       t.setAttribute('text-anchor', 'middle');
       t.setAttribute('class', `pv-mark ${cls || ''}`);
       t.textContent = text;
@@ -319,7 +396,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     },
     // fade (or restore) every note of one bar - used by the look-ahead trainer
     fadeMeasure(mi, on) {
-      for (const ref of noteRefs[mi] || []) if (ref && ref.el) ref.el.classList.toggle('n-faded', on);
+      for (const ref of [...(noteRefs[mi] || []), ...(accRefs[mi] || [])]) if (ref && ref.el) ref.el.classList.toggle('n-faded', on);
     },
     clear() {
       svg.querySelectorAll('.pv-note, .vf-stavenote').forEach((el) => el.classList.remove(...STATE_CLASSES, 'n-faded'));
@@ -327,4 +404,101 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
       barBand.setAttribute('visibility', 'hidden');
     },
   };
+}
+
+// Dynamics and hairpins sit between the staves (they apply to both hands); slurs follow the
+// melody and are split at line breaks.
+function drawExpression(VF, ctx, svg, ex, refOf, edges, gap) {
+  // the middle of the free space between the staves over [x0, x1], allowing for notes that
+  // reach into it (low right-hand notes, high left-hand chords)
+  const boxes = edges.map((e) => e.notes.map(({ note, staff }) => {
+    try {
+      const b = note.getBoundingBox();
+      return b ? { staff, x0: b.getX(), x1: b.getX() + b.getW(), y0: b.getY(), y1: b.getY() + b.getH() } : null;
+    } catch (err) {
+      return null;
+    }
+  }).filter(Boolean));
+  const midY = (sys, x0, x1 = x0 + 18) => {
+    const e = edges[sys];
+    let low = e.trebleBottom;
+    let high = e.bassTop;
+    for (const b of boxes[sys]) {
+      if (b.x1 < x0 - 2 || b.x0 > x1 + 2) continue;
+      if (b.staff === 'T') low = Math.max(low, Math.min(b.y1, e.bassTop - 14));
+      else high = Math.min(high, Math.max(b.y0, e.trebleBottom + 14));
+    }
+    return (low + high) / 2;
+  };
+  void gap;
+  const noteX = (ref) => {
+    const r = refOf(ref);
+    if (!r) return null;
+    try {
+      return { x: r.note.getAbsoluteX(), w: r.note.getGlyphWidth ? r.note.getGlyphWidth() : 10, sys: r.system, note: r.note };
+    } catch (e) {
+      return null;
+    }
+  };
+  const dynAt = new Map();
+  for (const d of ex.dynamics) {
+    const p = noteX(d.ref);
+    if (!p) continue;
+    const t = SVG_TEXT(svg, p.x - 2, midY(p.sys, p.x - 2, p.x + 8 * d.mark.length) + 5, d.mark, 'pv-dyn');
+    let w = 8 * d.mark.length;
+    try {
+      w = t.getBBox().width || w;
+    } catch (e) {
+      /* not laid out */
+    }
+    dynAt.set(d.ref.join(':'), p.x - 2 + w + 4);
+  }
+  const hairpin = (x0, x1, sys, type) => {
+    if (x1 - x0 < 10) return;
+    const y = midY(sys, x0, x1);
+    const h = 4.5;
+    const path = document.createElementNS(SVG_NS, 'path');
+    const d = type === 'cresc' ? `M${x1},${y - h} L${x0},${y} L${x1},${y + h}` : `M${x0},${y - h} L${x1},${y} L${x0},${y + h}`;
+    path.setAttribute('d', d);
+    path.setAttribute('class', 'pv-hairpin');
+    svg.appendChild(path);
+  };
+  for (const hp of ex.hairpins) {
+    const a = noteX(hp.from);
+    const b = noteX(hp.to);
+    if (!a || !b) continue;
+    const start = Math.max(a.x, dynAt.get(hp.from.join(':')) || -Infinity);
+    const endLimit = (ref, p) => {
+      const nextDyn = ex.dynamics.find((d) => d.ref.join(':') === ref.join(':'));
+      return nextDyn ? p.x - 6 : p.x + p.w + 4;
+    };
+    if (a.sys === b.sys) hairpin(start, endLimit(hp.to, b), a.sys, hp.type);
+    else {
+      hairpin(start, edges[a.sys].right - 6, a.sys, hp.type);
+      hairpin(edges[b.sys].left, endLimit(hp.to, b), b.sys, hp.type);
+    }
+  }
+  for (const sl of ex.slurs) {
+    const pts = sl.notes.map(noteX).filter(Boolean);
+    const groups = [];
+    for (const p of pts) {
+      const g = groups[groups.length - 1];
+      if (g && g[0].sys === p.sys) g.push(p);
+      else groups.push([p]);
+    }
+    for (const g of groups) {
+      if (g.length < 2) continue;
+      const first = g[0].note;
+      const last = g[g.length - 1].note;
+      const downs = g.filter((p) => p.note.getStemDirection() === VF.Stem.DOWN).length;
+      const above = downs * 2 >= g.length;
+      const pos = (n) => ((n.getStemDirection() === VF.Stem.UP) === !above ? VF.Curve.Position.NEAR_HEAD : VF.Curve.Position.NEAR_TOP);
+      const invert = (first.getStemDirection() === VF.Stem.UP) === above;
+      try {
+        new VF.Curve(first, last, { position: pos(first), position_end: pos(last), invert, cps: [{ x: 0, y: 10 }, { x: 0, y: 10 }], thickness: 1.6 }).setContext(ctx).draw();
+      } catch (e) {
+        /* a slur VexFlow cannot place is left out */
+      }
+    }
+  }
 }

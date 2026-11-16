@@ -264,12 +264,19 @@ function makeWalker(r, key, level, win) {
     midiOf,
     tonics,
     strained: false,
-    start(fromEnd) {
+    // `after`: the last note of the previous phrase when the same hand carries on, so the
+    // new phrase starts within a leap the level allows
+    start(fromEnd, after = null) {
       let options = [];
       for (let d = win.lo; d <= win.hi; d++) {
         const m = mod(d, 7);
         if (m !== 0 && m !== 2 && m !== 4) continue;
-        const w = (m === 0 ? 4 : 1.5) * Math.exp(-Math.abs(d - centre) / 3);
+        let w = (m === 0 ? 4 : 1.5) * Math.exp(-Math.abs(d - centre) / 3);
+        if (after !== null) {
+          const semis = Math.abs(midiOf(d) - after);
+          if (!allowedSemitones(level).has(semis)) continue;
+          w *= Math.exp(-semis / 4);
+        }
         options.push([d, w]);
       }
       options = steer(options, fromEnd);
@@ -312,6 +319,484 @@ function makeWalker(r, key, level, win) {
   };
 }
 
+// ------------------------------------------------------------------ harmony
+
+// From Grade 3 the hand that is not playing the melody accompanies it. The melody is written
+// first; chords are then chosen to fit it (one per bar, or one per half bar at higher grades)
+// by a small dynamic programme that rewards chord tones on strong beats and good progressions,
+// and fixes the cadences (V-I at the end, I or V at the end of an inner phrase).
+
+const CHORD_ROOTS = { major: [0, 1, 3, 4, 5], minor: [0, 3, 4, 5] }; // I ii IV V vi / i iv V VI
+const PROGRESSION = { // root motion preference, from -> to
+  0: { 0: -0.3, 1: 0.6, 3: 1, 4: 1, 5: 0.7 },
+  1: { 0: -0.6, 1: -0.3, 3: 0.1, 4: 1.3, 5: 0 },
+  3: { 0: 0.7, 1: 0.5, 3: -0.3, 4: 1.3, 5: -0.2 },
+  4: { 0: 1.5, 1: -1, 3: -0.8, 4: -0.3, 5: 0.8 },
+  5: { 0: 0.1, 1: 0.9, 3: 1, 4: 0.6, 5: -0.3 },
+};
+
+function chordFit(span, root, slots, meter, measureStart, v7) {
+  const tones = [root, root + 2, root + 4].map((d) => mod(d, 7));
+  const end = span.start + span.len;
+  let s = 0;
+  for (const sl of slots) {
+    const overlap = Math.min(end, sl.end) - Math.max(span.start, sl.start);
+    if (overlap <= 0) continue;
+    const at = sl.start - measureStart;
+    const held = sl.start <= span.start; // sounding as the chord arrives
+    const strong = held || meter.beatStarts.includes(at);
+    const w = (overlap / 48) * (held ? 1.6 : strong ? 1.2 : 0.7);
+    if (sl.chromatic) {
+      s -= 0.1 * w;
+      continue;
+    }
+    const dm = mod(sl.deg, 7);
+    if (tones.includes(dm)) s += w;
+    else if (v7 && root === 4 && dm === 3) s += 0.4 * w;
+    else s -= overlap <= 24 && !held ? 0.25 * w : 0.9 * w;
+  }
+  return s;
+}
+
+function harmonise(spans, slots, key, meter, measures, { lastPhrase, firstPhrase, v7 }) {
+  const roots = CHORD_ROOTS[key.mode];
+  const n = spans.length;
+  const allowed = (i, c) => {
+    const sp = spans[i];
+    if (sp.role === 'final') return c === 0;
+    if (sp.role === 'lead') return c === 4;
+    if (lastPhrase && i === n - 2 && spans[n - 1].role === 'final' && spans[n - 1].whole) return c === 4;
+    if (!lastPhrase && i === n - 1) return c === 0 || c === 4;
+    return true;
+  };
+  const bonus = (i, c) => {
+    let b = 0;
+    if (i === 0 && c === 0) b += firstPhrase ? 2 : 0.8;
+    if (!lastPhrase && i === n - 1) b += 0.6;
+    if (lastPhrase && i === n - 2 && spans[n - 1].role === 'lead' && (c === 1 || c === 3)) b += 0.8; // pre-dominant
+    return b;
+  };
+  const fit = spans.map((sp) => roots.map((c) => chordFit(sp, c, slots, meter, measures[sp.mi].start, v7)));
+  let best = roots.map((c, k) => (allowed(0, c) ? fit[0][k] + bonus(0, c) : -Infinity));
+  const back = [];
+  for (let i = 1; i < n; i++) {
+    const next = [];
+    const bk = [];
+    roots.forEach((c, k) => {
+      let bv = -Infinity;
+      let bj = 0;
+      if (allowed(i, c)) {
+        roots.forEach((pc, j) => {
+          const sameBar = spans[i].mi === spans[i - 1].mi;
+          const v = best[j] + PROGRESSION[pc][c] - (pc === c && sameBar ? 1.5 : 0);
+          if (v > bv) {
+            bv = v;
+            bj = j;
+          }
+        });
+      }
+      next.push(bv + fit[i][k] + bonus(i, c));
+      bk.push(bj);
+    });
+    back.push(bk);
+    best = next;
+  }
+  let k = best.indexOf(Math.max(...best));
+  const out = [roots[k]];
+  for (let i = n - 2; i >= 0; i--) {
+    k = back[i][k];
+    out.unshift(roots[k]);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ accompaniment
+
+// Figures: each fills one harmonic span from its beats.
+//   hold / holdDyad / holdTriad - one sustained bass note, dyad or chord
+//   beats      - a note (LH) or dyad (RH) on every beat
+//   rootFifth  - bass alternating root and fifth on the beats
+//   oompah     - bass on the first beat, dyads on the others (waltz in 3/4, march in 2/4)
+//   block      - a chord every two beats
+//   lilt       - compound time: crotchet bass + quaver dyad in each beat
+//   alberti    - broken chord in quavers, low-high-middle-high
+//   arpeggio   - rising broken chord in quavers
+//   walking    - crotchet bass line moving by step towards the next chord
+const FIGURE_OK = {
+  hold: () => true,
+  holdDyad: () => true,
+  holdTriad: (m, hand) => hand === 'L',
+  beats: () => true,
+  rootFifth: (m, hand) => hand === 'L',
+  oompah: (m, hand) => hand === 'L' && !m.compound && !m.irregular,
+  block: (m) => !m.irregular && m.key !== '3/8',
+  lilt: (m) => m.compound,
+  alberti: (m, hand) => hand === 'L' && !m.irregular,
+  arpeggio: (m, hand) => hand === 'L' && !m.irregular,
+  walking: (m, hand) => hand === 'L' && !m.compound && !m.irregular,
+};
+
+const LH_BASS = [40, 55]; // E2-G3
+const LH_TOP = 60; // the accompanying left hand stays at or below middle C
+const RH_ACC = [60, 79];
+
+function accEvent(ticks, degs, key, tie = false) {
+  const chord = [...new Set(degs)].sort((a, b) => a - b).map((d) => scalePitch(key, 0, d));
+  const midis = chord.map(pitchToMidi);
+  return { ticks, rest: false, tuplet: false, tie, chord, midis, pitch: chord[0], midi: midis[0] };
+}
+
+function spanBeats(meter, start, len) {
+  const out = [];
+  meter.beatStarts.forEach((b, i) => {
+    if (b >= start && b < start + len) out.push(meter.beats[i]);
+  });
+  return out;
+}
+
+// Chooses where each chord sits for the accompanying hand (bass note and an upper dyad),
+// keeping clear of the melody and moving smoothly from the previous chord.
+function voiceSpans(spans, roots, slots, key, hand) {
+  const midiAt = (d) => pitchToMidi(scalePitch(key, 0, d));
+  const place = (pc, lo, hi, target) => {
+    let best = null;
+    for (let d = pc; d < 70; d += 7) {
+      const m = midiAt(d);
+      if (m < lo || m > hi) continue;
+      if (best === null || Math.abs(m - target) < Math.abs(midiAt(best) - target)) best = d;
+    }
+    return best;
+  };
+  let prevBass = 47;
+  let prevCentre = hand === 'L' ? 55 : 67;
+  return spans.map((sp, i) => {
+    const root = roots[i];
+    const tones = [root, root + 2, root + 4].map((d) => mod(d, 7));
+    const mel = slots.filter((s) => s.start < sp.start + sp.len && s.end > sp.start).map((s) => pitchToMidi(s.pitch));
+    const melMin = mel.length ? Math.min(...mel) : hand === 'L' ? 62 : 52;
+    const melMax = mel.length ? Math.max(...mel) : hand === 'L' ? 62 : 52;
+    const v = { root, bass: null, dyad: [], fifth: null, third: null, octave: null, low5: null };
+    let lo;
+    let hi;
+    if (hand === 'L') {
+      // leave room for a dyad between the bass and the melody when possible
+      v.bass = place(mod(root, 7), LH_BASS[0], Math.min(LH_BASS[1], melMin - 9), prevBass);
+      if (v.bass === null) v.bass = place(mod(root, 7), 36, Math.min(LH_BASS[1], melMin - 4), prevBass);
+      if (v.bass === null) v.bass = place(mod(root, 7), 36, melMin - 1, prevBass);
+      prevBass = midiAt(v.bass);
+      lo = midiAt(v.bass) + 3;
+      hi = Math.min(LH_TOP, melMin - 1);
+    } else {
+      lo = Math.max(RH_ACC[0], melMax + 1);
+      hi = RH_ACC[1];
+    }
+    const ups = [];
+    for (let d = 0; d < 70; d++) {
+      if (!tones.includes(mod(d, 7))) continue;
+      const m = midiAt(d);
+      if (m >= lo && m <= hi) ups.push(d);
+    }
+    let bestPair = null;
+    for (let a = 0; a < ups.length; a++) {
+      for (let b = a + 1; b < ups.length; b++) {
+        const gap = midiAt(ups[b]) - midiAt(ups[a]);
+        if (gap < 3 || gap > 9 || mod(ups[a], 7) === mod(ups[b], 7)) continue;
+        const hasThird = [ups[a], ups[b]].some((d) => mod(d - root, 7) === 2);
+        const hasRoot = [ups[a], ups[b]].some((d) => mod(d - root, 7) === 0);
+        const centre = (midiAt(ups[a]) + midiAt(ups[b])) / 2;
+        const score = 0.5 * Math.abs(centre - prevCentre) + (hasThird ? 0 : 4) + (hand === 'L' && hasRoot ? 1.5 : 0);
+        if (!bestPair || score < bestPair.score) bestPair = { score, pair: [ups[a], ups[b]] };
+      }
+    }
+    if (bestPair) {
+      v.dyad = bestPair.pair;
+      prevCentre = (midiAt(v.dyad[0]) + midiAt(v.dyad[1])) / 2;
+    }
+    if (hand === 'L') {
+      v.fifth = ups.find((d) => mod(d - root, 7) === 4) ?? null;
+      v.third = ups.find((d) => mod(d - root, 7) === 2) ?? null;
+      v.octave = midiAt(v.bass + 7) <= hi ? v.bass + 7 : null;
+      v.low5 = midiAt(v.bass - 3) >= 36 ? v.bass - 3 : null;
+    } else if (!v.dyad.length && ups.length) {
+      v.dyad = [ups[0]];
+    }
+    return v;
+  });
+}
+
+function figureEvents(style, sp, v, nextV, meter, key, hand, triads) {
+  const beats = spanBeats(meter, sp.start - sp.barStart, sp.len);
+  const ev = (t, degs) => accEvent(t, degs, key);
+  const upper = v.dyad.length ? v.dyad : [v.fifth ?? v.third ?? v.bass].filter((d) => d !== null);
+  const blockChord = hand === 'R' ? upper : triads && v.dyad.length === 2 ? [v.bass, ...v.dyad] : [v.bass, v.fifth ?? upper[upper.length - 1]].filter((d) => d !== null);
+  const bassOrDyad = hand === 'R' ? upper : [v.bass];
+  const hold = (degs) => {
+    const parts = splitTicks(sp.len, meter);
+    return parts.map((t, i) => accEvent(t, degs, key, i < parts.length - 1));
+  };
+  const out = [];
+  if (hand === 'L' && !v.dyad.length && style === 'holdTriad') style = 'holdDyad';
+  if (hand === 'L' && !v.dyad.length && ['oompah', 'lilt', 'alberti', 'arpeggio'].includes(style)) {
+    style = meter.compound || meter.irregular ? 'beats' : 'rootFifth';
+  }
+  switch (style) {
+    case 'hold':
+      return hold(bassOrDyad);
+    case 'holdDyad':
+      return hold(hand === 'R' ? upper : [v.bass, v.fifth ?? v.third ?? upper[0]]);
+    case 'holdTriad':
+      return hold(blockChord);
+    case 'beats':
+      return beats.map((b) => ev(b, bassOrDyad));
+    case 'rootFifth':
+      return beats.map((b, i) => ev(b, [i % 2 && v.low5 !== null ? v.low5 : i % 2 && v.fifth !== null ? v.fifth : v.bass]));
+    case 'oompah':
+      return beats.map((b, i) => ev(b, i === 0 ? [v.bass] : i === 2 && beats.length === 4 ? [v.low5 ?? v.bass] : upper));
+    case 'block': {
+      let i = 0;
+      while (i < beats.length) {
+        const take = beats[i] === 72 ? 1 : beats.length - i === 3 ? 3 : Math.min(2, beats.length - i);
+        const t = beats.slice(i, i + take).reduce((a, b) => a + b, 0);
+        out.push(ev(t, blockChord));
+        i += take;
+      }
+      return out;
+    }
+    case 'lilt':
+      for (const b of beats) {
+        if (hand === 'R') out.push(ev(b, upper));
+        else out.push(ev(48, [v.bass]), ev(24, upper));
+      }
+      return out;
+    case 'alberti':
+    case 'arpeggio': {
+      const lo = v.bass;
+      const mid = v.dyad[0] ?? v.third ?? v.fifth ?? lo;
+      const top = v.dyad[1] ?? v.fifth ?? mid;
+      const oct = v.octave !== null && v.octave !== top ? v.octave : mid;
+      const cycle = style === 'alberti' ? [lo, top, mid, top] : [lo, mid, top, oct, top, mid];
+      let k = 0;
+      for (const b of beats) {
+        if (b === 72) {
+          const seq = style === 'alberti' ? [lo, top, mid] : [lo, top, oct];
+          for (const d of seq) out.push(ev(24, [d]));
+        } else {
+          out.push(ev(24, [cycle[k++ % cycle.length]]), ev(24, [cycle[k++ % cycle.length]]));
+        }
+      }
+      return out;
+    }
+    case 'walking': {
+      let d = v.bass;
+      const target = nextV ? nextV.bass : v.bass;
+      beats.forEach((b, i) => {
+        if (i > 0) {
+          const left = beats.length - i;
+          const dist = target - d;
+          if (Math.abs(dist) >= 2 && Math.abs(dist) <= left + 2) d += Math.sign(dist);
+          else d = i % 2 ? v.third ?? v.fifth ?? v.bass : v.bass;
+        }
+        out.push(ev(b, [d]));
+      });
+      return out;
+    }
+    default:
+      return hold(bassOrDyad);
+  }
+}
+
+// Adds an accompaniment to every bar of a hands-together phrase.
+function accompany(r, level, key, meter, measures, slots, phrase, accHand, { lastPhrase, firstPhrase }) {
+  const bars = measures.map((m, mi) => ({ m, mi })).filter(({ m }) => m.phrase === phrase && !m.pickup);
+  const mine = slots.filter((s) => s.phrase === phrase);
+  const finalSlot = slots[slots.length - 1];
+  const halvable = ['4/4', '6/8', '12/8'].includes(meter.key) && level.harmony2;
+  const spans = [];
+  for (const { m, mi } of bars) {
+    const isFinal = lastPhrase && mi === measures.length - 1;
+    if (isFinal) {
+      const lead = finalSlot.measure === mi ? finalSlot.start - m.start : 0;
+      if (lead > 0) spans.push({ mi, barStart: m.start, start: m.start, len: lead, role: 'lead' });
+      spans.push({ mi, barStart: m.start, start: m.start + lead, len: m.ticks - lead, role: 'final', whole: lead === 0 });
+    } else if (halvable && r() < level.harmony2) {
+      const half = meter.barTicks / 2;
+      spans.push({ mi, barStart: m.start, start: m.start, len: half }, { mi, barStart: m.start, start: m.start + half, len: half });
+    } else {
+      spans.push({ mi, barStart: m.start, start: m.start, len: m.ticks });
+    }
+  }
+  if (!spans.length) return;
+  let roots = harmonise(spans, mine, key, meter, measures, { lastPhrase, firstPhrase, v7: level.id >= 5 });
+  // two equal chords in one bar are written as one
+  for (let i = spans.length - 1; i > 0; i--) {
+    if (spans[i].mi === spans[i - 1].mi && roots[i] === roots[i - 1] && !spans[i].role) {
+      spans[i - 1].len += spans[i].len;
+      spans.splice(i, 1);
+      roots = roots.filter((_, k) => k !== i);
+    }
+  }
+  const voicing = voiceSpans(spans, roots, mine, key, accHand);
+  const options = Object.entries(level.acc).filter(([id]) => FIGURE_OK[id](meter, accHand));
+  const style = options.length ? pickW(r, options) : 'hold';
+  const triads = !!level.acc.holdTriad;
+  for (const { mi } of bars) measures[mi].acc = { hand: accHand, events: [], chords: [] };
+  spans.forEach((sp, i) => {
+    measures[sp.mi].acc.chords.push({ at: sp.start - sp.barStart, len: sp.len, root: roots[i] });
+    let fig = style;
+    if (sp.role === 'final') fig = level.id >= 4 ? (triads ? 'holdTriad' : 'holdDyad') : 'hold';
+    else if (sp.role === 'lead' && !['beats', 'hold', 'holdDyad', 'block', 'lilt'].includes(style)) fig = 'beats';
+    const evs = figureEvents(fig, sp, voicing[i], voicing[i + 1], meter, key, accHand, triads);
+    measures[sp.mi].acc.events.push(...evs);
+  });
+}
+
+// ------------------------------------------------------------------ expression
+
+const CHARACTER = {
+  slow: { en: ['Gently', 'Calmly', 'Flowing', 'Peacefully', 'Smoothly'], enMinor: ['Sadly', 'Wistfully', 'Thoughtfully', 'Flowing'], it: ['Andante', 'Cantabile', 'Tranquillo', 'Dolce', 'Espressivo'] },
+  mid: { en: ['With movement', 'Steadily', 'Gracefully', 'Moderately'], enMinor: ['With movement', 'Mysteriously', 'Steadily'], it: ['Moderato', 'Andantino', 'Grazioso', 'Con moto'] },
+  fast: { en: ['Cheerfully', 'Playfully', 'Brightly', 'Lively'], enMinor: ['Boldly', 'Restlessly', 'With energy'], it: ['Allegretto', 'Allegro moderato', 'Giocoso', 'Leggiero'] },
+};
+const SMOOTH = new Set(['Gently', 'Calmly', 'Flowing', 'Peacefully', 'Smoothly', 'Sadly', 'Wistfully', 'Thoughtfully', 'Andante', 'Cantabile', 'Tranquillo', 'Dolce', 'Espressivo', 'Gracefully', 'Grazioso']);
+const CRISP = new Set(['Cheerfully', 'Playfully', 'Brightly', 'Lively', 'Giocoso', 'Leggiero', 'Boldly', 'With energy']);
+const SOFT = new Set(['Gently', 'Calmly', 'Peacefully', 'Sadly', 'Wistfully', 'Tranquillo', 'Dolce', 'Mysteriously', 'Thoughtfully']);
+const LOUD = new Set(['Boldly', 'With energy', 'Brightly', 'Lively', 'Allegro moderato', 'Restlessly']);
+
+function addExpression(r, level, key, meter, tempo, plan, slots, measures) {
+  const ex = level.expr;
+  if (!ex) return null;
+  const out = { character: null, dynamics: [], hairpins: [], slurs: [], artics: [] };
+  const range = meter.irregular ? level.tempoIrregular : meter.compound ? level.tempoCompound : level.tempo;
+  const [lo, hi] = range || level.tempo;
+  const frac = hi > lo ? (tempo - lo) / (hi - lo) : 0.3;
+  const mood = frac < 0.2 ? 'slow' : frac < 0.42 ? 'mid' : 'fast';
+  if (ex.character) {
+    const words = CHARACTER[mood];
+    const list = ex.italian && r() < ex.italian ? words.it : key.mode === 'minor' && r() < 0.6 ? words.enMinor : words.en;
+    out.character = pickU(r, list);
+  }
+  const ch = out.character || '';
+  const pal = ex.dyn;
+  const soft = SOFT.has(ch) || (mood === 'slow' && !LOUD.has(ch));
+  const loud = LOUD.has(ch);
+  const openWant = soft ? ['p', 'mp'] : loud ? ['mf', 'f'] : ['mp', 'mf', 'f'];
+  const opening = pickU(r, pal.filter((d) => openWant.includes(d)).length ? pal.filter((d) => openWant.includes(d)) : pal);
+  const style = SMOOTH.has(ch) ? [['legato', 3], ['mixed', 1], ['detached', 0.15]] : CRISP.has(ch) ? [['detached', 2], ['mixed', 2], ['legato', 0.4]] : [['mixed', 2], ['legato', 1.2], ['detached', 1]];
+  const pieceStyle = pickW(r, style);
+
+  const phrases = plan.map((_, p) => slots.filter((s) => s.phrase === p));
+  let cur = opening;
+  const lastP = phrases.length - 1;
+  phrases.forEach((mine, p) => {
+    if (!mine.length) return;
+    // dynamics: the opening, then a change at some phrase starts
+    if (p === 0) {
+      out.dynamics.push({ ref: mine[0].refs[0], mark: cur });
+    } else if (r() < ex.change) {
+      const i = pal.indexOf(cur);
+      const opts = pal.map((d, k) => [d, k === i ? 0 : Math.abs(k - i) > 2 ? 0 : (p === lastP && k < i ? 1.6 : 1) * (Math.abs(k - i) === 2 ? 1 : 1.4)]).filter(([, w]) => w > 0);
+      if (opts.length) {
+        cur = pickW(r, opts);
+        out.dynamics.push({ ref: mine[0].refs[0], mark: cur });
+      }
+    }
+    // hairpins: grow towards the phrase's high point, fall away to its cadence
+    if (mine.length >= 4 && r() < ex.hairpin) {
+      let peak = 1;
+      for (let i = 1; i < mine.length - 1; i++) if (pitchToMidi(mine[i].pitch) > pitchToMidi(mine[peak].pitch)) peak = i;
+      const kind = pickW(r, [['both', 1.2], ['cresc', 1], ['dim', p === lastP ? 1.6 : 0.8]]);
+      if (kind !== 'dim') {
+        let from = 0;
+        while (from < peak && mine[from].measure < mine[peak].measure - 1) from++;
+        if (peak - from >= 2) out.hairpins.push({ type: 'cresc', from: mine[from].refs[0], to: mine[peak].refs[0] });
+      }
+      if (kind !== 'cresc') {
+        const last = mine.length - 1;
+        let from = kind === 'both' ? peak : Math.max(1, peak);
+        while (from < last && mine[from].measure < mine[last].measure - 1) from++;
+        if (last - from >= 2) out.hairpins.push({ type: 'dim', from: mine[from].refs[0], to: mine[last].refs[0] });
+      }
+    }
+    // articulation
+    if (r() < ex.artic) {
+      const st = r() < 0.75 ? pieceStyle : pickW(r, style);
+      const gapAfter = (i) => i === mine.length - 1 || mine[i + 1].start !== mine[i].end;
+      const plain = (s) => s.events.length === 1 && !s.events[0].tuplet;
+      const marked = new Set();
+      if (st === 'legato') {
+        let group = [];
+        const startBar = mine[0].measure;
+        const flush = () => {
+          if (group.length >= 2) out.slurs.push({ notes: group.map((s) => s.refs[0]) });
+          group = [];
+        };
+        mine.forEach((s, i) => {
+          if (group.length && Math.floor((s.measure - startBar) / 2) !== Math.floor((group[0].measure - startBar) / 2)) flush();
+          group.push(s);
+          if (gapAfter(i)) flush();
+        });
+        flush();
+      } else {
+        let run = [];
+        const flush = () => {
+          if (run.length >= 2 && st === 'mixed') {
+            out.slurs.push({ notes: run.map((s) => s.refs[0]) });
+            run.forEach((s) => marked.add(s));
+          }
+          run = [];
+        };
+        mine.forEach((s, i) => {
+          const short = s.end - s.start <= 24;
+          if (short && run.length && run[0].measure === s.measure && run[run.length - 1].end === s.start) run.push(s);
+          else {
+            flush();
+            if (short) run.push(s);
+          }
+          if (gapAfter(i)) flush();
+        });
+        flush();
+        const want = st === 'detached' ? 0.6 : 0.5;
+        mine.forEach((s, i) => {
+          const d = s.end - s.start;
+          if (i === mine.length - 1 || marked.has(s) || !plain(s)) return;
+          const ok = st === 'detached' ? (d <= 48 && d !== 36 && (level.id >= 6 || d >= 24)) : d === 48 || (meter.compound && d === 24 && !marked.has(s));
+          if (ok && r() < want) {
+            out.artics.push({ ref: s.refs[0], type: 'a.' });
+            marked.add(s);
+          }
+        });
+      }
+      // tenuto on a long note or two
+      if (ex.tenuto && r() < ex.tenuto) {
+        let n = 0;
+        mine.forEach((s, i) => {
+          if (n < 2 && i < mine.length - 1 && s.end - s.start >= 96 && !marked.has(s) && r() < 0.5) {
+            out.artics.push({ ref: s.refs[0], type: 'a-' });
+            marked.add(s);
+            n++;
+          }
+        });
+      }
+    }
+  });
+  // accents on syncopations and on a loud phrase start
+  if (ex.accents && r() < ex.accents) {
+    const taken = new Set(out.artics.map((a) => a.ref.join(':')));
+    for (const s of slots) {
+      const at = s.start - measures[s.measure].start;
+      const offBeat = !meter.beatStarts.includes(at);
+      if (offBeat && s.end - s.start >= 48 && !taken.has(s.refs[0].join(':'))) {
+        out.artics.push({ ref: s.refs[0], type: 'a>' });
+        taken.add(s.refs[0].join(':'));
+      }
+    }
+    for (const d of out.dynamics) {
+      if ((d.mark === 'f' || d.mark === 'ff') && !taken.has(d.ref.join(':')) && r() < 0.6) out.artics.push({ ref: d.ref, type: 'a>' });
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ main
 
 const TEMPO_MARKS = [40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 63, 66, 69, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 126, 132, 138, 144, 152, 160, 168];
@@ -338,7 +823,7 @@ function melodyOk(slots, level) {
   for (let i = 1; i < slots.length; i++) {
     const a = slots[i - 1];
     const b = slots[i];
-    if (a.phrase !== b.phrase) {
+    if (a.hand !== b.hand) {
       repeats = 0;
       continue;
     }
@@ -380,15 +865,27 @@ function buildScore(level, seed, attempt) {
 
   // ---- pass 1: rhythm
   const firstHand = r() < 0.5 ? 'R' : 'L';
+  // which hand has the melody in each phrase, and whether the other hand accompanies it
+  const together = plan.map(() => false);
+  if (level.together) {
+    plan.forEach((_, p) => {
+      together[p] = r() < level.together;
+    });
+    if (level.together >= 0.8) together[plan.length - 1] = true;
+  }
+  const melodyHand = plan.map((_, p) => {
+    if (together[p]) return level.accInRH && p !== plan.length - 1 && r() < level.accInRH ? 'L' : 'R';
+    return (p % 2 === 0) === (firstHand === 'R') ? 'R' : 'L';
+  });
   const measures = [];
   if (pickupTicks) {
-    measures.push({ hand: firstHand, phrase: 0, pickup: true, ticks: pickupTicks, events: [{ ticks: pickupTicks, rest: false, tuplet: false, tie: false }] });
+    measures.push({ hand: melodyHand[0], phrase: 0, pickup: true, ticks: pickupTicks, events: [{ ticks: pickupTicks, rest: false, tuplet: false, tie: false }] });
   }
   let motif = null;
   let barIndex = 0;
   let prevRest = false;
   plan.forEach((len, p) => {
-    const hand = (p % 2 === 0) === (firstHand === 'R') ? 'R' : 'L';
+    const hand = melodyHand[p];
     for (let k = 0; k < len; k++, barIndex++) {
       const isFinal = barIndex === bars - 1;
       const isCadence = !isFinal && k === len - 1;
@@ -414,7 +911,7 @@ function buildScore(level, seed, attempt) {
     for (let m = 0; m < measures.length - 1 && made < 2; m++) {
       const a = measures[m];
       const b = measures[m + 1];
-      if (a.pickup || a.phrase !== b.phrase) continue;
+      if (a.pickup || a.phrase !== b.phrase || m + 1 === measures.length - 1) continue;
       const last = a.events[a.events.length - 1];
       const first = b.events[0];
       if (last.rest || first.rest || last.tuplet || first.tuplet || last.ticks < 24 || first.ticks < 24) continue;
@@ -447,19 +944,25 @@ function buildScore(level, seed, attempt) {
   // slots = sounding notes (tied events share one slot)
   const slots = [];
   let open = null;
+  let tick = 0;
   measures.forEach((measure, mi) => {
     let indexInBar = 0;
-    measure.events.forEach((ev) => {
+    measure.start = tick;
+    measure.events.forEach((ev, ei) => {
+      const at = tick;
+      tick += ev.ticks;
       if (ev.rest) {
         open = null;
         return;
       }
       if (open) {
         open.events.push(ev);
+        open.refs.push([mi, ei]);
       } else {
-        open = { events: [ev], phrase: measure.phrase, hand: measure.hand, measure: mi, indexInBar: indexInBar++, deg: 0 };
+        open = { events: [ev], refs: [[mi, ei]], phrase: measure.phrase, hand: measure.hand, measure: mi, indexInBar: indexInBar++, deg: 0, start: at };
         slots.push(open);
       }
+      open.end = tick;
       if (!ev.tie) open = null;
     });
   });
@@ -487,7 +990,8 @@ function buildScore(level, seed, attempt) {
       } else if (preset !== null && preset >= win.lo && preset <= win.hi) {
         d = preset;
       } else if (prev === null) {
-        d = walker.start(p === lastPhrase ? fromEnd : -1);
+        const before = slots.indexOf(slot) > 0 ? slots[slots.indexOf(slot) - 1] : null;
+        d = walker.start(p === lastPhrase ? fromEnd : -1, before && before.hand === slot.hand && before.pitch ? pitchToMidi(before.pitch) : null);
       } else {
         d = walker.next(prev, lastDelta, wasRepeat, fromEnd === 0, p === lastPhrase ? fromEnd : -1);
       }
@@ -549,6 +1053,16 @@ function buildScore(level, seed, attempt) {
     }
   }
 
+  // ---- pass 4: the accompanying hand
+  plan.forEach((_, p) => {
+    if (!together[p]) return;
+    accompany(r, level, key, meter, measures, slots, p, melodyHand[p] === 'R' ? 'L' : 'R', { lastPhrase: p === lastPhrase, firstPhrase: p === 0 });
+  });
+
+  // ---- pass 5: expression
+  const tempo = chooseTempo(r, level, meter);
+  const expression = addExpression(r, level, key, meter, tempo, plan, slots, measures);
+
   const score = {
     id: `g${levelId}-${seed}`,
     source: 'generated',
@@ -558,38 +1072,72 @@ function buildScore(level, seed, attempt) {
     subtitle: '',
     key: keyName,
     time: form.time,
-    tempo: chooseTempo(r, level, meter),
+    tempo,
     pickupTicks,
     // five-finger levels: the lowest note of each hand's position (RH thumb / LH little finger)
     handPosition: level.position === 'five' ? { R: scalePitch(key, windows.R.oct, windows.R.lo), L: scalePitch(key, windows.L.oct, windows.L.lo) } : null,
-    measures: measures.map((m) => ({ hand: m.hand, ticks: m.ticks, pickup: !!m.pickup, events: m.events })),
+    measures: measures.map((m) => ({ hand: m.hand, ticks: m.ticks, pickup: !!m.pickup, events: m.events, ...(m.acc ? { acc: m.acc } : {}) })),
+    ...(expression ? { expression } : {}),
   };
   return { score, ok: !strained && melodyOk(slots, level) };
 }
 
 // ------------------------------------------------------------------ helpers shared with the app
 
-// Flatten a score into the list of notes a player must sound (ties merged, rests dropped).
+// Flatten a score into the list of moments a player must sound (ties merged, rests dropped).
+//
+// Each entry is one attack: everything struck at the same time by either hand. `midi`/`pitch`
+// are the melody note when the melody moves there (otherwise the accompanying hand's bass, or
+// top note in the right hand); `midis` lists every pitch struck; `parts` gives each struck
+// pitch its own length, for playback. Accompaniment refs carry a third element, 1.
 export function flattenScore(score) {
-  const notes = [];
+  const raw = [];
   const barStarts = [];
   let tick = 0;
-  let open = null;
+  const open = [null, null];
+  const walk = (events, mi, hand, start, voice) => {
+    let t = start;
+    events.forEach((ev, ei) => {
+      const ref = voice ? [mi, ei, 1] : [mi, ei];
+      if (ev.rest) {
+        open[voice] = null;
+      } else if (open[voice]) {
+        open[voice].durTicks += ev.ticks;
+        open[voice].refs.push(ref);
+      } else {
+        const midis = ev.midis ? ev.midis.slice() : [ev.midi];
+        open[voice] = { voice, midi: ev.midi, pitch: ev.pitch, chord: ev.chord || [ev.pitch], midis, startTick: t, durTicks: ev.ticks, measure: mi, hand, refs: [ref] };
+        raw.push(open[voice]);
+      }
+      if (!ev.rest && !ev.tie) open[voice] = null;
+      t += ev.ticks;
+    });
+    return t;
+  };
   score.measures.forEach((measure, mi) => {
     barStarts.push(tick);
-    measure.events.forEach((ev, ei) => {
-      if (ev.rest) {
-        open = null;
-      } else if (open) {
-        open.durTicks += ev.ticks;
-        open.refs.push([mi, ei]);
-      } else {
-        open = { index: notes.length, midi: ev.midi, pitch: ev.pitch, startTick: tick, durTicks: ev.ticks, measure: mi, hand: measure.hand, refs: [[mi, ei]] };
-        notes.push(open);
-      }
-      if (!ev.rest && !ev.tie) open = null;
-      tick += ev.ticks;
-    });
+    const end = walk(measure.events, mi, measure.hand, tick, 0);
+    if (measure.acc) walk(measure.acc.events, mi, measure.acc.hand, tick, 1);
+    else open[1] = null;
+    tick = end;
   });
+  raw.sort((a, b) => a.startTick - b.startTick || a.voice - b.voice);
+  const notes = [];
+  for (const r of raw) {
+    let n = notes[notes.length - 1];
+    if (!n || n.startTick !== r.startTick) {
+      n = { index: notes.length, midi: null, pitch: null, startTick: r.startTick, durTicks: 0, measure: r.measure, hand: r.hand, refs: [], midis: [], parts: [], melodic: false };
+      notes.push(n);
+    }
+    n.refs.push(...r.refs);
+    for (const m of r.midis) if (!n.midis.includes(m)) n.midis.push(m);
+    for (const m of r.midis) n.parts.push({ midi: m, durTicks: r.durTicks, hand: r.hand });
+    if (r.voice === 0) {
+      Object.assign(n, { midi: r.midi, pitch: r.pitch, durTicks: r.durTicks, hand: r.hand, measure: r.measure, melodic: true });
+    } else if (n.midi === null) {
+      const top = r.hand === 'R';
+      Object.assign(n, { midi: top ? r.midis[r.midis.length - 1] : r.midis[0], pitch: top ? r.chord[r.chord.length - 1] : r.chord[0], durTicks: r.durTicks, hand: r.hand });
+    }
+  }
   return { notes, barStarts, totalTicks: tick };
 }

@@ -108,6 +108,19 @@ function checkScore(score, level) {
       else assert(Number.isInteger(e.midi) && e.pitch, `${tag}: note without pitch`);
       assert(pitchToMidi(e.pitch || { l: 0, a: 0, o: 4 }) === (e.midi === undefined ? 60 : e.midi) || e.rest, `${tag}: midi/pitch mismatch`);
     }
+    if (m.acc) {
+      assert(!m.pickup, `${tag}: accompaniment in the upbeat`);
+      assert(m.acc.hand !== m.hand, `${tag}: bar ${i} accompanied by the melody hand`);
+      equal(m.acc.events.reduce((a, e) => a + e.ticks, 0), m.ticks, `${tag}: bar ${i} accompaniment ticks`);
+      m.acc.events.forEach((e, k) => {
+        assert(DURATIONS[e.ticks] && !e.tuplet, `${tag}: bar ${i} un-notatable accompaniment value ${e.ticks}`);
+        assert(e.rest || (e.chord.length === e.midis.length && e.chord.every((p, j) => pitchToMidi(p) === e.midis[j])), `${tag}: accompaniment pitch mismatch`);
+        if (e.tie) {
+          const next = m.acc.events[k + 1];
+          assert(next && next.midis.join() === e.midis.join(), `${tag}: accompaniment tie between different chords`);
+        }
+      });
+    }
     // triplets come in complete groups of three
     let run = 0;
     for (const e of m.events) {
@@ -136,24 +149,54 @@ function checkScore(score, level) {
   assert(notes.length >= 3, `${tag}: too few notes`);
   assert(!score.measures[0].events[0].rest, `${tag}: starts with a rest`);
 
+  const melody = notes.filter((n) => n.melodic);
+
   // ends on the tonic, held for at least a beat
   const final = notes[notes.length - 1];
+  assert(final.melodic, `${tag}: accompaniment outlasts the melody`);
   equal(mod(final.midi, 12), key.tonicPc, `${tag}: does not end on the tonic`);
   assert(final.durTicks >= 48, `${tag}: final note too short`);
 
   // hand ranges
   for (const n of notes) {
-    if (n.hand === 'R') assert(n.midi >= 57 && n.midi <= 84, `${tag}: RH note ${n.midi} out of range`);
-    else assert(n.midi >= 36 && n.midi <= 64, `${tag}: LH note ${n.midi} out of range`);
+    for (const p of n.parts) {
+      if (p.hand === 'R') assert(p.midi >= 57 && p.midi <= 84, `${tag}: RH note ${p.midi} out of range`);
+      else assert(p.midi >= 36 && p.midi <= 64, `${tag}: LH note ${p.midi} out of range`);
+    }
+  }
+
+  // hands together: the accompaniment never crosses the melody while both sound
+  const { barStarts } = flattenScore(score);
+  score.measures.forEach((m, mi) => {
+    if (!m.acc) return;
+    let t = barStarts[mi];
+    for (const e of m.acc.events) {
+      const t0 = t;
+      t += e.ticks;
+      if (e.rest) continue;
+      for (const n of melody) {
+        if (n.startTick >= t || n.startTick + n.durTicks <= t0) continue;
+        for (const midi of e.midis) {
+          if (m.acc.hand === 'L') assert(midi < n.midi, `${tag}: bar ${mi} left hand ${midi} crosses melody ${n.midi}`);
+          else assert(midi > n.midi, `${tag}: bar ${mi} right hand ${midi} crosses melody ${n.midi}`);
+        }
+      }
+    }
+  });
+  const lastBar = score.measures[score.measures.length - 1];
+  if (lastBar.acc) {
+    const tail = lastBar.acc.events[lastBar.acc.events.length - 1];
+    assert(tail.midis.some((x) => mod(x, 12) === key.tonicPc), `${tag}: last chord is not a tonic chord`);
+    if (lastBar.acc.hand === 'L') equal(mod(tail.midis[0], 12), key.tonicPc, `${tag}: last bass note is not the tonic`);
   }
 
   // melodic intervals (within a hand's phrase)
   const maxLeap = Math.max(...Object.keys(level.intervals).map(Number));
   const maxSemis = { 1: 2, 2: 4, 3: 5, 4: 7, 5: 9, 7: 12 }[maxLeap];
   let repeats = 0;
-  for (let i = 1; i < notes.length; i++) {
-    const a = notes[i - 1];
-    const b = notes[i];
+  for (let i = 1; i < melody.length; i++) {
+    const a = melody[i - 1];
+    const b = melody[i];
     if (a.hand !== b.hand) {
       repeats = 0;
       continue;
@@ -169,7 +212,7 @@ function checkScore(score, level) {
   // five-finger levels: each hand stays within a fifth (seven semitones, eight with a raised leading note)
   if (level.position === 'five') {
     for (const hand of ['R', 'L']) {
-      const mine = notes.filter((n) => n.hand === hand).map((n) => n.midi);
+      const mine = melody.filter((n) => n.hand === hand).map((n) => n.midi);
       if (mine.length) assert(Math.max(...mine) - Math.min(...mine) <= 8, `${tag}: ${hand} leaves five-finger position`);
     }
   }
@@ -184,6 +227,33 @@ function checkScore(score, level) {
     if (leading) continue;
     assert(e.chromatic, `${tag}: unexplained accidental`);
     chroma++;
+  }
+  // the accompaniment uses the notes of the key (with the raised 7th in minor)
+  for (const m of score.measures) {
+    for (const e of m.acc ? m.acc.events : []) {
+      for (const p of e.chord || []) {
+        const diatonic = key.sig[p.l];
+        const leading = key.mode === 'minor' && mod(p.l - key.tonicLetter, 7) === 6 && p.a === diatonic + 1;
+        assert(p.a === diatonic || leading, `${tag}: accidental in the accompaniment`);
+      }
+    }
+  }
+
+  // expression marks point at real melody notes
+  if (score.expression) {
+    const ex = score.expression;
+    const isNote = (ref) => {
+      const e = score.measures[ref[0]] && score.measures[ref[0]].events[ref[1]];
+      return !!e && !e.rest;
+    };
+    for (const d of ex.dynamics) assert(isNote(d.ref) && level.expr.dyn.includes(d.mark), `${tag}: bad dynamic`);
+    for (const h of ex.hairpins) assert(isNote(h.from) && isNote(h.to) && (h.from[0] < h.to[0] || (h.from[0] === h.to[0] && h.from[1] < h.to[1])), `${tag}: bad hairpin`);
+    for (const sl of ex.slurs) assert(sl.notes.length >= 2 && sl.notes.every(isNote), `${tag}: bad slur`);
+    for (const a of ex.artics) assert(isNote(a.ref) && ['a.', 'a>', 'a-'].includes(a.type), `${tag}: bad articulation`);
+    const lastRef = final.refs[0].join(':');
+    assert(!ex.artics.some((a) => a.type === 'a.' && a.ref.join(':') === lastRef), `${tag}: staccato final note`);
+  } else {
+    assert(!level.expr, `${tag}: expression missing`);
   }
   if (level.chromatic === 0) equal(chroma, 0, `${tag}: chromatic note below Grade 4`);
 
@@ -265,6 +335,67 @@ suite('generator', () => {
     assert(seen(4, (s) => events(s).some((e) => e.chromatic)), 'Grade 4 chromatic notes');
     assert(seen(6, (s) => events(s).some((e) => e.tuplet)), 'Grade 6 triplets');
     assert(seen(5, (s) => s.measures.some((m) => m.events.map((e) => e.ticks).join(',').includes('24,48,24'))), 'Grade 5 syncopation');
+  });
+
+  test('hands together grows from Grade 3 and is the norm from Grade 4', () => {
+    const share = (levelId) => {
+      let bars = 0;
+      let both = 0;
+      for (let seed = 1; seed <= 200; seed++) {
+        for (const m of generateScore(levelId, { seed }).measures) {
+          if (m.pickup) continue;
+          bars++;
+          if (m.acc) both++;
+        }
+      }
+      return both / bars;
+    };
+    equal(share(2), 0, 'Grade 2 is hands separately');
+    const g3 = share(3);
+    const g4 = share(4);
+    const g6 = share(6);
+    assert(g3 > 0.2 && g3 < 0.7, `Grade 3 share ${g3}`);
+    assert(g4 > 0.8, `Grade 4 share ${g4}`);
+    assert(g6 === 1, `Grade 6 share ${g6}`);
+    const seen = (levelId, pred) => {
+      for (let seed = 1; seed <= 300; seed++) if (pred(generateScore(levelId, { seed }))) return true;
+      return false;
+    };
+    const accEvents = (s) => s.measures.flatMap((m) => (m.acc ? m.acc.events : []));
+    assert(seen(4, (s) => accEvents(s).some((e) => e.midis.length >= 2)), 'Grade 4 dyads');
+    assert(seen(4, (s) => s.time[0] === 3 && s.time[1] === 4 && s.measures.some((m) => m.acc && m.acc.events.length === 3 && m.acc.events[0].midis.length === 1 && m.acc.events[1].midis.length === 2)), 'Grade 4 waltz bass');
+    assert(seen(5, (s) => accEvents(s).filter((e) => e.ticks === 24).length >= 8), 'Grade 5 broken chords');
+    assert(seen(6, (s) => s.measures.some((m) => m.acc && m.acc.hand === 'R')), 'Grade 6 melody in the left hand');
+  });
+
+  test('expression: character, dynamics, hairpins and articulation by level', () => {
+    for (const levelId of [0]) assert(!generateScore(levelId, { seed: 3 }).expression, 'Foundation has no marks');
+    const count = (levelId, f) => {
+      let n = 0;
+      for (let seed = 1; seed <= 100; seed++) n += f(generateScore(levelId, { seed }).expression);
+      return n / 100;
+    };
+    assert(count(1, (e) => e.dynamics.length) === 1, 'Grade 1: one opening dynamic');
+    assert(count(3, (e) => (e.character ? 1 : 0)) === 1, 'Grade 3: a character word');
+    assert(count(4, (e) => e.dynamics.length) > 1.5, 'Grade 4: dynamic changes');
+    assert(count(4, (e) => e.hairpins.length) > 0.8, 'Grade 4: hairpins');
+    assert(count(4, (e) => e.slurs.length + e.artics.length) > 3, 'Grade 4: articulation');
+    assert(count(6, (e) => e.dynamics.filter((d) => d.mark === 'pp' || d.mark === 'ff').length) > 0.1, 'Grade 6: pp and ff');
+    assert(count(5, (e) => e.artics.filter((a) => a.type === 'a>').length) > 0.2, 'Grade 5: accents');
+  });
+
+  test('harmony: the accompanied ending is a perfect cadence (V-I)', () => {
+    for (const levelId of [3, 4, 5, 6, 8]) {
+      for (let seed = 1; seed <= 150; seed++) {
+        const s = generateScore(levelId, { seed });
+        const chords = s.measures.map((m) => (m.acc ? m.acc.chords.map((c) => c.root) : null));
+        const last = chords[chords.length - 1];
+        if (!last) continue;
+        const flat = chords.flatMap((c) => c || []);
+        equal(flat[flat.length - 1], 0, `${s.id}: final chord`);
+        equal(flat[flat.length - 2], 4, `${s.id}: chord before the final tonic`);
+      }
+    }
   });
 });
 
