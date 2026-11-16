@@ -168,7 +168,7 @@ function checkScore(score, level) {
   // hands together: the accompaniment never crosses the melody while both sound
   const { barStarts } = flattenScore(score);
   score.measures.forEach((m, mi) => {
-    if (!m.acc) return;
+    if (!m.acc || m.acc.handover) return;
     let t = barStarts[mi];
     for (const e of m.acc.events) {
       const t0 = t;
@@ -243,7 +243,8 @@ function checkScore(score, level) {
   if (score.expression) {
     const ex = score.expression;
     const isNote = (ref) => {
-      const e = score.measures[ref[0]] && score.measures[ref[0]].events[ref[1]];
+      const m = score.measures[ref[0]];
+      const e = m && (ref[2] ? m.acc && m.acc.events : m.events)[ref[1]];
       return !!e && !e.rest;
     };
     for (const d of ex.dynamics) assert(isNote(d.ref) && level.expr.dyn.includes(d.mark), `${tag}: bad dynamic`);
@@ -345,7 +346,7 @@ suite('generator', () => {
         for (const m of generateScore(levelId, { seed }).measures) {
           if (m.pickup) continue;
           bars++;
-          if (m.acc) both++;
+          if (m.acc && !m.acc.handover) both++;
         }
       }
       return both / bars;
@@ -369,19 +370,44 @@ suite('generator', () => {
   });
 
   test('expression: character, dynamics, hairpins and articulation by level', () => {
-    for (const levelId of [0]) assert(!generateScore(levelId, { seed: 3 }).expression, 'Foundation has no marks');
     const count = (levelId, f) => {
       let n = 0;
       for (let seed = 1; seed <= 100; seed++) n += f(generateScore(levelId, { seed }).expression);
       return n / 100;
     };
-    assert(count(1, (e) => e.dynamics.length) === 1, 'Grade 1: one opening dynamic');
+    assert(count(0, (e) => e.dynamics.length) === 1, 'Foundation: one starting dynamic');
+    assert(count(0, (e) => e.slurs.length + e.artics.length + e.hairpins.length) === 0, 'Foundation: nothing else');
+    assert(count(1, (e) => e.dynamics.length) > 1.2, 'Grade 1: dynamic changes');
+    assert(count(2, (e) => e.slurs.length + e.artics.length) > 0.5, 'Grade 2: slurs and staccato');
     assert(count(3, (e) => (e.character ? 1 : 0)) === 1, 'Grade 3: a character word');
     assert(count(4, (e) => e.dynamics.length) > 1.5, 'Grade 4: dynamic changes');
     assert(count(4, (e) => e.hairpins.length) > 0.8, 'Grade 4: hairpins');
     assert(count(4, (e) => e.slurs.length + e.artics.length) > 3, 'Grade 4: articulation');
     assert(count(6, (e) => e.dynamics.filter((d) => d.mark === 'pp' || d.mark === 'ff').length) > 0.1, 'Grade 6: pp and ff');
     assert(count(5, (e) => e.artics.filter((a) => a.type === 'a>').length) > 0.2, 'Grade 5: accents');
+  });
+
+  test('Grade 2: the hands change over mid-bar, without a rest between them', () => {
+    let changes = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const s = generateScore(2, { seed });
+      s.measures.forEach((m, mi) => {
+        if (!m.acc) return;
+        assert(m.acc.handover, `${s.id}: Grade 2 bar ${mi} has hands together`);
+        changes++;
+        // the first hand's last note ends exactly where the other hand comes in
+        const lastNote = m.events.length - 2;
+        assert(m.events[m.events.length - 1].rest && !m.events[lastNote].rest, `${s.id}: hand change shape`);
+        const until = m.events.slice(0, -1).reduce((a, e) => a + e.ticks, 0);
+        const firstIn = m.acc.events.findIndex((e) => !e.rest);
+        equal(m.acc.events.slice(0, firstIn).reduce((a, e) => a + e.ticks, 0), until, `${s.id}: gap at the hand change`);
+        equal(m.acc.hand, s.measures[mi + 1].hand, `${s.id}: the incoming hand continues`);
+      });
+      const notes = flattenScore(s).notes;
+      assert(notes.every((n) => n.melodic && n.midis.length === 1), `${s.id}: one line`);
+    }
+    assert(changes > 50, `only ${changes} hand changes in 200 pieces`);
+    for (const lv of [0, 1]) for (let seed = 1; seed <= 100; seed++) assert(!generateScore(lv, { seed }).measures.some((m) => m.acc), `Grade ${lv} hand change`);
   });
 
   test('harmony: the accompanied ending is a perfect cadence (V-I)', () => {
@@ -401,24 +427,49 @@ suite('generator', () => {
 
 suite('library', () => {
   test('every library piece is well formed', () => {
-    assert(LIBRARY.length >= 10, 'library size');
+    assert(LIBRARY.length >= 20, 'library size');
     for (const s of LIBRARY) {
       const meter = meterInfo(s.time);
       keyInfo(s.key);
+      const excerpt = !!(s.credit && s.credit.excerpt && s.credit.excerpt.startsWith('bars'));
       s.measures.forEach((m, i) => {
         const last = i === s.measures.length - 1;
         if (m.pickup) assert(m.ticks < meter.barTicks, `${s.title}: pickup too long`);
-        else if (last) equal(m.ticks, meter.barTicks - s.pickupTicks, `${s.title}: final bar`);
+        // an excerpt keeps its real final bar; a whole tune's last bar completes the upbeat
+        else if (last && !excerpt) equal(m.ticks, meter.barTicks - s.pickupTicks, `${s.title}: final bar`);
+        else if (last) assert(m.ticks === meter.barTicks || m.ticks === meter.barTicks - s.pickupTicks, `${s.title}: final bar`);
         else equal(m.ticks, meter.barTicks, `${s.title}: bar ${i + 1}`);
         assert(m.hand === 'R' || m.hand === 'L', `${s.title}: hand`);
         for (const e of m.events) assert(DURATIONS[e.ticks], `${s.title}: duration`);
+        if (m.acc) {
+          equal(m.acc.events.reduce((a, e) => a + e.ticks, 0), m.ticks, `${s.title}: bar ${i + 1} left hand length`);
+          for (const e of m.acc.events) assert(DURATIONS[e.ticks] && (e.rest || e.midis.length === e.chord.length), `${s.title}: left hand event`);
+        }
       });
       const { notes } = flattenScore(s);
       for (const n of notes) {
-        if (n.hand === 'R') assert(n.midi >= 55 && n.midi <= 84, `${s.title}: RH range ${n.midi}`);
-        else assert(n.midi >= 36 && n.midi <= 64, `${s.title}: LH range ${n.midi}`);
+        for (const p of n.parts) {
+          if (p.hand === 'R') assert(p.midi >= 55 && p.midi <= 91, `${s.title}: RH range ${p.midi}`);
+          else assert(p.midi >= 28 && p.midi <= 74, `${s.title}: LH range ${p.midi}`);
+        }
       }
     }
+  });
+
+  test('composer excerpts are credited, and titles do not give the key away', () => {
+    const composed = LIBRARY.filter((p) => p.credit && p.credit.composer);
+    assert(composed.length >= 12, `composer pieces: ${composed.length}`);
+    const composers = new Set(composed.map((p) => p.credit.composer));
+    for (const name of ['Johann Sebastian Bach', 'Wolfgang Amadeus Mozart', 'Ludwig van Beethoven', 'Frédéric Chopin', 'Joseph Haydn', 'Muzio Clementi']) assert(composers.has(name), `missing ${name}`);
+    for (const p of composed) {
+      const c = p.credit;
+      assert(/^\d{4}–\d{4}$/.test(c.life), `${p.id}: dates`);
+      assert(c.work && c.excerpt, `${p.id}: work and excerpt`);
+      if (p.measures.some((m) => m.acc)) assert(c.source && /^https:\/\/www\.mutopiaproject\.org\//.test(c.source.url) && c.source.typesetter && c.source.edition, `${p.id}: source`);
+      assert(!/ in [A-G]\b/.test(`${p.title} ${p.subtitle}`), `${p.id}: title names the key`);
+    }
+    // every grade from 3 up has music by a named composer
+    for (let g = 3; g <= 8; g++) assert(composed.some((p) => p.levelId === g && p.measures.some((m) => m.acc)), `Grade ${g} has no composer excerpt`);
   });
 
   test('spot-check known melodies', () => {
@@ -429,5 +480,16 @@ suite('library', () => {
     equal(g[0].midi, 62);
     equal(g[g.length - 1].midi, 67);
     equal(g[g.length - 1].durTicks, 240, 'tied final note');
+    // Für Elise: E D# E D# E B D C | A, with the left hand's A2 under the A
+    const elise = flattenScore(LIBRARY.find((p) => p.id === 'lib-beethoven-fur-elise')).notes;
+    equal(elise.slice(0, 9).map((n) => n.midi).join(' '), '76 75 76 75 76 71 74 72 69');
+    assert(elise[8].midis.includes(45), 'A2 under the A');
+    // Petzold's Minuet in G opens over a G major chord in the left hand
+    const minuet = flattenScore(LIBRARY.find((p) => p.id === 'lib-petzold-minuet-g')).notes;
+    equal(minuet[0].midis.slice().sort((x, y) => x - y).join(' '), '55 59 62 74');
+    // Chopin's E minor Prelude: the B dotted-quaver upbeat, then B4 over E minor
+    const chopin = flattenScore(LIBRARY.find((p) => p.id === 'lib-chopin-prelude-4')).notes;
+    equal(chopin[0].midi, 59);
+    equal(chopin[2].midis.slice().sort((x, y) => x - y).join(' '), '55 59 64 71');
   });
 });

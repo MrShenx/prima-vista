@@ -64,7 +64,11 @@ function pct(x) {
 function noteGlyph(meter) {
   const flag = meter.tempoUnit === 24 ? '<path d="M9.4 1.2c.4 3.2 4.2 3.6 3.6 8.2 -.6-2.6-2.2-3.4-3.6-3.8z"/>' : '';
   const dot = meter.tempoUnit === 72 ? '<circle cx="13.2" cy="15.6" r="1.5"/>' : '';
-  return `<svg class="note-glyph" viewBox="0 0 16 20" aria-hidden="true"><ellipse cx="5.6" cy="15.6" rx="4.2" ry="3" transform="rotate(-22 5.6 15.6)"/><rect x="8.6" y="1.2" width="1.2" height="14.2"/>${flag}${dot}</svg>`;
+  // a minim (cut time) has an open head
+  const head = meter.tempoUnit === 96
+    ? '<ellipse cx="5.6" cy="15.6" rx="4.2" ry="3" transform="rotate(-22 5.6 15.6)" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+    : '<ellipse cx="5.6" cy="15.6" rx="4.2" ry="3" transform="rotate(-22 5.6 15.6)"/>';
+  return `<svg class="note-glyph" viewBox="0 0 16 20" aria-hidden="true">${head}<rect x="8.6" y="1.2" width="1.2" height="14.2"/>${flag}${dot}</svg>`;
 }
 
 function preferFlats() {
@@ -82,11 +86,12 @@ function describeSignature(key) {
 
 const COUNTING = {
   '2/4': 'count 1 2', '3/4': 'count 1 2 3', '4/4': 'count 1 2 3 4', '5/4': 'count 1 2 3 · 1 2',
-  '3/8': 'one beat in a bar: 1-and-a', '6/8': 'two beats: 1-and-a 2-and-a', '9/8': 'three beats: 1-and-a 2-and-a 3-and-a',
+  '2/2': 'cut time: two minim beats, 1 and 2 and', '3/8': 'one beat in a bar: 1-and-a', '6/8': 'two beats: 1-and-a 2-and-a', '9/8': 'three beats: 1-and-a 2-and-a 3-and-a',
   '12/8': 'four beats of three quavers', '5/8': 'quavers grouped 3 + 2', '7/8': 'quavers grouped 2 + 2 + 3',
 };
 
-const hasAccompaniment = (score) => score.measures.some((m) => m.acc);
+// both hands sounding together (a mid-bar change of hands is still one line)
+const hasAccompaniment = (score) => score.measures.some((m) => m.acc && !m.acc.handover);
 
 const DYNAMIC_WORDS = { pp: 'very soft', p: 'soft', mp: 'moderately soft', mf: 'moderately loud', f: 'loud', ff: 'very loud' };
 
@@ -106,7 +111,7 @@ function buildScan(score) {
   const sounding = [];
   for (const m of score.measures) {
     for (const e of m.events) if (!e.rest) sounding.push({ hand: m.hand, midi: e.midi, pitch: e.pitch });
-    for (const e of m.acc ? m.acc.events : []) e.chord.forEach((p, i) => sounding.push({ hand: m.acc.hand, midi: e.midis[i], pitch: p }));
+    for (const e of m.acc ? m.acc.events : []) if (!e.rest) e.chord.forEach((p, i) => sounding.push({ hand: m.acc.hand, midi: e.midis[i], pitch: p }));
   }
   for (const hand of ['R', 'L']) {
     const mine = sounding.filter((n) => n.hand === hand);
@@ -122,7 +127,7 @@ function buildScan(score) {
   }
   const first = notes[0];
   const barNo = (mi) => mi + (score.pickupTicks ? 0 : 1);
-  const together = score.measures.map((m, i) => (m.acc ? barNo(i) : null)).filter((x) => x !== null);
+  const together = score.measures.map((m, i) => (m.acc && !m.acc.handover ? barNo(i) : null)).filter((x) => x !== null);
   let togetherText = '';
   if (together.length) {
     const throughout = together.length === score.measures.filter((m) => !m.pickup).length;
@@ -132,7 +137,7 @@ function buildScan(score) {
       if (r && b === r[1] + 1) r[1] = b;
       else runs.push([b, b]);
     }
-    const lhMelody = score.measures.some((m) => m.acc && m.acc.hand === 'R');
+    const lhMelody = score.measures.some((m) => m.acc && !m.acc.handover && m.acc.hand === 'R');
     togetherText = ` ${throughout ? 'Both hands play throughout' : `Both hands play in bars ${runs.map(([a, z]) => (a === z ? a : `${a}–${z}`)).join(', ')}`}${lhMelody ? '; in places the tune moves to the left hand under right-hand chords' : ''}.`;
   }
   items.push(['Which hand starts, and on which note? Where does each hand sit?', `The <strong>${first.hand === 'R' ? 'right' : 'left'} hand</strong> starts on ${pitchLabel(first.pitch)}. ${hands.join('; ')}.${togetherText}`]);
@@ -217,7 +222,8 @@ function setPiece(score) {
   $('pieceTitle').textContent = score.title;
   const bars = score.measures.filter((m) => !m.pickup).length;
   // (the key and time signature are for the student to read from the score, so are not named here)
-  $('pieceMeta').textContent = `${score.subtitle ? `${score.subtitle} · ` : ''}${levelById(score.levelId).name} · ${bars} bars`;
+  const excerpt = score.credit && score.credit.excerpt;
+  $('pieceMeta').textContent = `${score.subtitle ? `${score.subtitle} · ` : ''}${levelById(score.levelId).name} · ${excerpt || `${bars} bars`}`;
   openSheet(false);
   $('tempoGlyph').innerHTML = noteGlyph(meter);
   $('tempoVal').textContent = state.tempo;
@@ -848,6 +854,7 @@ function renderSpec() {
 }
 
 function renderLibrary() {
+  renderCredits();
   $('libList').innerHTML = LIBRARY.map((p) => `<li><button class="lib-item" type="button" data-piece="${p.id}"><strong>${p.title}</strong><small>${p.subtitle}</small><span class="pill">${levelById(p.levelId).name}</span></button></li>`).join('');
 }
 
@@ -865,6 +872,21 @@ function showView(name) {
   if (name === 'progress') renderProgress();
   if (name === 'practice') drawScore();
   window.scrollTo({ top: 0 });
+}
+
+const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Method page: who wrote the library's music, and where each excerpt was transcribed from.
+function renderCredits() {
+  const el = $('musicCredits');
+  if (!el) return;
+  el.innerHTML = LIBRARY.filter((p) => p.credit && p.credit.composer).map((p) => {
+    const c = p.credit;
+    const src = c.source
+      ? ` Transcribed from the ${escapeHtml(c.source.edition)}, typeset by ${escapeHtml(c.source.typesetter)} for the <a href="${escapeHtml(c.source.url)}" target="_blank" rel="noopener">Mutopia Project</a> (public domain).`
+      : '';
+    return `<li><strong>${escapeHtml(c.composer)}</strong> (${escapeHtml(c.life)}) — <cite>${escapeHtml(c.work)}</cite>${c.collection ? `, from the ${escapeHtml(c.collection)}` : ''}${c.note ? ` (${escapeHtml(c.note)})` : ''}; ${escapeHtml(c.excerpt)}. ${escapeHtml(levelById(p.levelId).name)}.${src}</li>`;
+  }).join('');
 }
 
 function changeTempo(delta) {

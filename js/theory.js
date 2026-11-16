@@ -148,6 +148,10 @@ export function meterInfo(time) {
   if (den === 4) {
     segments = num === 5 ? [{ type: 's', beats: 3 }, { type: 's', beats: 2 }] : [{ type: 's', beats: num }];
     tempoUnit = 48;
+  } else if (key === '2/2') {
+    // cut time (library pieces only): crotchet grid for beaming, minim beats for the pulse
+    segments = [{ type: 's', beats: 4 }];
+    tempoUnit = 96;
   } else if (den === 8 && num % 3 === 0) {
     segments = [{ type: 'c', beats: num / 3 }];
     tempoUnit = 72;
@@ -162,8 +166,9 @@ export function meterInfo(time) {
   } else {
     throw new Error(`Unsupported time signature ${key}`);
   }
-  const beats = [];
+  let beats = [];
   for (const seg of segments) for (let i = 0; i < seg.beats; i++) beats.push(seg.type === 's' ? 48 : 72);
+  if (key === '2/2') beats = [96, 96];
   const barTicks = beats.reduce((a, b) => a + b, 0);
   const beatStarts = [];
   let t = 0;
@@ -182,7 +187,7 @@ export function meterInfo(time) {
     tempoUnit,
     irregular,
     compound: segments.every((s) => s.type === 'c'),
-    tempoGlyph: tempoUnit === 72 ? '♩.' : tempoUnit === 24 ? '♪' : '♩',
+    tempoGlyph: tempoUnit === 72 ? '♩.' : tempoUnit === 24 ? '♪' : tempoUnit === 96 ? '𝅗𝅥' : '♩',
   };
 }
 

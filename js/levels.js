@@ -36,7 +36,9 @@ const A6 = { ...A5, alberti: 2.2, arpeggio: 1.5, walking: 1.6 };
 // Expression: dynamic palette, how often a phrase changes dynamic, hairpin and articulation
 // rates. Assessment does not judge expression (rhythm and pitch only), so nothing here alters
 // the timing - no rit. or pauses.
-const E1 = { dyn: ['p', 'mf', 'f'], change: 0, hairpin: 0, artic: 0 };
+const E0 = { dyn: ['p', 'f'], change: 0, hairpin: 0, artic: 0 };
+const E1 = { dyn: ['p', 'mf', 'f'], change: 0.5, hairpin: 0, artic: 0 };
+const E2 = { dyn: ['p', 'mp', 'mf', 'f'], change: 0.7, hairpin: 0.25, artic: 0.4 };
 const E3 = { character: true, dyn: ['p', 'mp', 'mf', 'f'], change: 0.5, hairpin: 0.35, artic: 0.5 };
 const E4 = { character: true, dyn: ['p', 'mp', 'mf', 'f'], change: 0.8, hairpin: 0.65, artic: 0.85 };
 const E5 = { ...E4, change: 0.85, hairpin: 0.75, artic: 0.95, accents: 0.5 };
@@ -52,7 +54,7 @@ export const LEVELS = [
     short: 'F',
     exam: 'Pre-Grade 1 · prepares for AMEB Grade 1 and ABRSM Initial/Grade 1',
     summary: 'One hand at a time in a C five-finger position. Steps and repeated notes only.',
-    features: ['C major', '4/4 and 3/4', 'Crotchets, minims, dotted minims, semibreves', 'Steps and repeats', '4 bars'],
+    features: ['C major', '4/4 and 3/4', 'Crotchets, minims, dotted minims, semibreves', 'Steps and repeats', '4 bars', 'A starting dynamic (p or f)'],
     forms: [{ time: [4, 4], bars: [4] }, { time: [3, 4], bars: [4] }],
     keys: ['C'],
     position: 'five',
@@ -62,6 +64,7 @@ export const LEVELS = [
     tie: 0,
     pickup: 0,
     chromatic: 0,
+    expr: E0,
     tempo: [56, 66],
   },
   {
@@ -70,7 +73,7 @@ export const LEVELS = [
     short: '1',
     exam: 'AMEB Grade 1 standard · ABRSM Grade 1 parameters',
     summary: 'Hands play separately in a five-finger position. Steps and skips of a third.',
-    features: ['C, G, F major · A, D minor', '4/4, 3/4 (4 bars) and 2/4 (6 bars)', 'Adds paired quavers', 'Occasional accidental in minor keys', 'Hands separately'],
+    features: ['C, G, F major · A, D minor', '4/4, 3/4 (4 bars) and 2/4 (6 bars)', 'Adds paired quavers', 'Occasional accidental in minor keys', 'Hands separately, taking turns', 'A dynamic to show, sometimes a change'],
     forms: [{ time: [4, 4], bars: [4] }, { time: [3, 4], bars: [4] }, { time: [2, 4], bars: [6] }],
     keys: ['C', 'G', 'F', 'Am', 'Dm'],
     position: 'five',
@@ -88,9 +91,9 @@ export const LEVELS = [
     name: 'Grade 2',
     short: '2',
     exam: 'AMEB Grade 2 standard · ABRSM Grade 2 parameters',
-    summary: 'Still a five-finger position, now with dotted rhythms, ties, rests and wider skips.',
-    features: ['Adds D major · E, G minor', 'Dotted crotchet–quaver and tied notes', 'Crotchet rests', 'Skips up to a fifth'],
-    forms: [{ time: [4, 4], bars: [4] }, { time: [3, 4], bars: [4] }, { time: [2, 4], bars: [6] }],
+    summary: 'Still a five-finger position, now with dotted rhythms, ties, rests, wider skips, and hands that change over mid-bar.',
+    features: ['Adds D major · E, G minor', 'Dotted crotchet–quaver and tied notes', 'Crotchet rests', 'Skips up to a fifth', 'Hand changes mid-bar, without a rest', 'Dynamic changes, slurs and staccato'],
+    forms: [{ time: [4, 4], bars: [4] }, { time: [3, 4], bars: [4, 6] }, { time: [2, 4], bars: [6] }],
     keys: ['C', 'G', 'F', 'D', 'Am', 'Dm', 'Em', 'Gm'],
     position: 'five',
     positions: ['tonic', 'dominant'],
@@ -99,7 +102,8 @@ export const LEVELS = [
     tie: 0.3,
     pickup: 0,
     chromatic: 0,
-    expr: E1,
+    expr: E2,
+    handover: 0.6,
     tempo: [60, 76],
   },
   {

@@ -407,7 +407,7 @@ function perform(score, { fs = 48000, tempoRatio = 1, latency = 0.08, wrong = {}
   const { samples, lead } = render(fs, events, { overlap });
   const pitch = new PitchStream(fs);
   const onset = new OnsetDetector(fs);
-  const both = score.measures.some((m) => m.acc);
+  const both = score.measures.some((m) => m.acc && !m.acc.handover);
   const spec = both ? new SpectrumStream(fs) : null;
   const frames = [];
   const onsets = [];
@@ -456,9 +456,9 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
 
   test('every library piece is recognised when played accurately', () => {
     for (const score of LIBRARY) {
-      const { exp, frames, onsets, anchor } = perform(score);
-      const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor });
-      assert(res.pitchScore >= 0.97, `${score.title} pitch ${res.pitchScore.toFixed(3)} ${JSON.stringify(res.notes.filter((n) => n.pitch !== 'correct').slice(0, 3))}`);
+      const { exp, frames, onsets, anchor, spectra } = perform(score);
+      const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
+      assert(res.pitchScore >= 0.97, `${score.id} pitch ${res.pitchScore.toFixed(3)} ${JSON.stringify(res.notes.filter((n) => n.pitch !== 'correct').slice(0, 3))}`);
       assert(res.rhythmScore >= 0.97, `${score.title} rhythm ${res.rhythmScore.toFixed(3)} ${JSON.stringify(res.counts)}`);
     }
   });

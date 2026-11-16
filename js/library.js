@@ -1,18 +1,30 @@
-// A small library of existing melodies for reading practice.
+// A library of existing music for reading practice.
 //
-// Every piece here is in the public domain (traditional tunes and composers who died well
-// over a century ago). Published exam sight-reading books (AMEB, ABRSM, Trinity ...) are
-// copyright and are deliberately NOT reproduced; the generator produces fresh material to
-// the same parameters instead.
+// Every piece here is in the public domain: traditional tunes, themes by composers who died
+// long ago, and short excerpts from piano works by well-known composers. The excerpts were
+// transcribed from public-domain editions typeset by the Mutopia Project
+// (https://www.mutopiaproject.org) - only files the typesetter placed in the public domain
+// were used - and each piece carries its credit (composer, work, edition, typesetter, link).
+// Published exam sight-reading books (AMEB, ABRSM, Trinity ...) are copyright and are
+// deliberately NOT reproduced; the generator produces fresh material instead.
 //
-// Notation: one string per bar. Tokens are <pitch><duration>[~]
-//   pitch    C4, F#4, Bb3 ... or r for a rest
-//   duration w h. h q. q e. e s  (semibreve ... semiquaver)
-//   ~        tie to the next note
+// Notation: one string per bar. Note tokens are <pitch>[+<pitch>...]<duration>[~][marks]
+//   pitch     C4, F#4, Bb3 ...  (several joined by + make a chord), or r for a rest
+//   duration  w h. h q. q e. e s, or t (a triplet quaver)
+//   ~         tie to the next note
+//   marks     * staccato   ^ accent   _ tenuto   ( start a slur   ) end a slur
+// Marking tokens, before the note they belong to:
+//   !p !mf ...         dynamic          !< !>   crescendo / diminuendo starts here
+//   !clef:treble|bass  the staff changes clef here
+// and after a note:   !.  the hairpin ends on that note
+//
+// Simple pieces give `bars` for one hand at a time (`hand` / `hands`). Two-hand pieces give
+// `rh` and `lh`; the right hand is the melody voice and the left hand the accompaniment.
 
 import { parsePitch, pitchToMidi, meterInfo } from './theory.js';
 
-const DUR = { w: 192, 'h.': 144, h: 96, 'q.': 72, q: 48, 'e.': 36, e: 24, s: 12 };
+const DUR = { w: 192, 'h.': 144, h: 96, 'q.': 72, q: 48, 'e.': 36, e: 24, s: 12, t: 16 };
+const MARK = { '*': 'a.', '^': 'a>', _: 'a-' };
 
 const PIECES = [
   {
@@ -31,7 +43,8 @@ const PIECES = [
     bars: ['E3h E3q D3q', 'C3h C3h', 'D3h D3q F3q', 'E3q D3q C3h', 'G4h G4q F4q', 'E4h E4h', 'D4q C4q D4q E4q', 'C4w'],
   },
   {
-    id: 'ode-to-joy', title: 'Ode to Joy', credit: 'L. van Beethoven, Symphony No. 9', level: 2,
+    id: 'ode-to-joy', title: 'Ode to Joy', level: 2,
+    composer: 'Ludwig van Beethoven', life: '1770–1827', work: 'Symphony No. 9 in D minor, Op. 125 (1824), finale', excerpt: 'theme, transposed to C',
     key: 'C', time: [4, 4], tempo: 72, hand: 'R',
     bars: ['E4q E4q F4q G4q', 'G4q F4q E4q D4q', 'C4q C4q D4q E4q', 'E4q. D4e D4h', 'E4q E4q F4q G4q', 'G4q F4q E4q D4q', 'C4q C4q D4q E4q', 'D4q. C4e C4h'],
   },
@@ -46,7 +59,8 @@ const PIECES = [
     bars: ['G4q A4q B4q G4q', 'G4q A4q B4q G4q', 'B4q C5q D5h', 'B4q C5q D5h', 'D5e E5e D5e C5e B4q G4q', 'D5e E5e D5e C5e B4q G4q', 'G4q D4q G4h', 'G4q D4q G4h'],
   },
   {
-    id: 'surprise', title: 'Theme from the “Surprise” Symphony', credit: 'J. Haydn, Symphony No. 94', level: 3,
+    id: 'surprise', title: 'Theme from the “Surprise” Symphony', level: 3,
+    composer: 'Joseph Haydn', life: '1732–1809', work: 'Symphony No. 94 in G major, “Surprise” (1791), second movement', excerpt: 'theme, transposed to C',
     key: 'C', time: [2, 4], tempo: 63, hand: 'R',
     bars: ['C4e C4e E4e E4e', 'G4e G4e E4q', 'F4e F4e D4e D4e', 'B3e B3e G3q', 'C4e C4e E4e E4e', 'G4e G4e E4q', 'C5e C5e F#4e F#4e', 'G4q rq'],
   },
@@ -54,11 +68,6 @@ const PIECES = [
     id: 'amazing-grace', title: 'Amazing Grace', credit: 'Tune “New Britain”, American traditional', level: 4,
     key: 'G', time: [3, 4], tempo: 76, hand: 'R', pickup: true,
     bars: ['D4q', 'G4h B4e G4e', 'B4h A4q', 'G4h E4q', 'D4h D4q', 'G4h B4e G4e', 'B4h A4q', 'D5h.~', 'D5h B4q', 'D5q. B4e D5e B4e', 'G4h D4q', 'E4q. G4e G4e E4e', 'D4h D4q', 'G4h B4e G4e', 'B4h A4q', 'G4h.~', 'G4h'],
-  },
-  {
-    id: 'minuet-g', title: 'Minuet in G', credit: 'C. Petzold, from the Anna Magdalena Notebook', level: 4,
-    key: 'G', time: [3, 4], tempo: 88, hand: 'R',
-    bars: ['D5q G4e A4e B4e C5e', 'D5q G4q G4q', 'E5q C5e D5e E5e F#5e', 'G5q G4q G4q', 'C5q D5e C5e B4e A4e', 'B4q C5e B4e A4e G4e', 'F#4q G4e A4e B4e G4e', 'A4h.'],
   },
   {
     id: 'god-rest', title: 'God Rest Ye Merry, Gentlemen', credit: 'English traditional', level: 4,
@@ -77,40 +86,550 @@ const PIECES = [
   },
 ];
 
-function parseBar(text) {
-  return text.trim().split(/\s+/).map((tok) => {
-    const m = /^(r|[A-G](?:##|#|bb|b)?-?\d)(w|h\.|h|q\.|q|e\.|e|s)(~?)$/.exec(tok);
+// ---- excerpts from piano works (two hands)
+const COMPOSER_PIECES = [
+  {
+    id: "petzold-minuet-g",
+    title: "Minuet in G",
+    composer: "Christian Petzold",
+    life: "1677–1733",
+    note: "long attributed to J. S. Bach",
+    work: "Minuet in G major, BWV Anh. 114",
+    collection: "Notebook for Anna Magdalena Bach (1725)",
+    excerpt: "bars 1–8",
+    level: 3,
+    key: "G",
+    time: [3, 4],
+    tempo: 80,
+    source: { edition: "Bach-Gesellschaft edition", typesetter: "Allen Garvin", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=75" },
+    rh: [
+      "!clef:treble D5q G4e A4e B4e C5e",
+      "D5q G4q G4q",
+      "E5q C5e D5e E5e F#5e",
+      "G5q G4q G4q",
+      "C5q D5e C5e B4e A4e",
+      "B4q C5e B4e A4e G4e",
+      "F#4q G4e A4e B4e G4e",
+      "A4h.",
+    ],
+    lh: [
+      "!clef:bass G3+B3+D4h A3q",
+      "B3h.",
+      "C4h.",
+      "B3h.",
+      "A3h.",
+      "G3h.",
+      "D4q B3q G3q",
+      "D4q D3e C4e B3e A3e",
+    ],
+  },
+  {
+    id: "petzold-minuet-gm",
+    title: "Minuet in G minor",
+    composer: "Christian Petzold",
+    life: "1677–1733",
+    note: "long attributed to J. S. Bach",
+    work: "Minuet in G minor, BWV Anh. 115",
+    collection: "Notebook for Anna Magdalena Bach (1725)",
+    excerpt: "bars 1–8",
+    level: 3,
+    key: "Gm",
+    time: [3, 4],
+    tempo: 76,
+    source: { edition: "Bach-Gesellschaft edition", typesetter: "Allen Garvin", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=76" },
+    rh: [
+      "!clef:treble Bb5q A5q G5q",
+      "A5q D5q D5q",
+      "G5q G4e A4e Bb4e C5e",
+      "D5h.",
+      "Eb5q F5e Eb5e D5e C5e",
+      "D5q Eb5e D5e C5e Bb4e",
+      "C5q D5e C5e Bb4e C5e",
+      "A4h.",
+    ],
+    lh: [
+      "!clef:bass G3h.",
+      "F3h.",
+      "Eb3h.",
+      "D3q D4e C4e Bb3e A3e",
+      "G3+Bb3h A3q",
+      "Bb3h G3q",
+      "A3q F#3q G3q",
+      "D3q D4e C4e Bb3e A3e",
+    ],
+  },
+  {
+    id: "mozart-k2",
+    title: "Minuet in F",
+    composer: "Wolfgang Amadeus Mozart",
+    life: "1756–1791",
+    note: "written at the age of six",
+    work: "Minuet in F major, K. 2 (1762)",
+    excerpt: "bars 1–8",
+    level: 4,
+    key: "F",
+    time: [3, 4],
+    tempo: 80,
+    source: { edition: "Breitkopf & Härtel Mozart edition", typesetter: "Nicolas Morant", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1770" },
+    rh: [
+      "!clef:treble F5e( A5e) C5q C5q",
+      "D5e( F5e) Bb4q Bb4q",
+      "A4e( C5e) F4q E4q",
+      "E4h( F4q)",
+      "C4e( E4e) G4q G4q",
+      "C4e( F4e) A4q A4q",
+      "C4t( E4t) G4t Bb4q A4q",
+      "A4h( G4q)",
+    ],
+    lh: [
+      "!clef:bass F3h A3q",
+      "Bb3h Bb3q",
+      "C4h C3q",
+      "F3q C3q F2q",
+      "C3h.",
+      "C3h.",
+      "C3q E3q F3q",
+      "C4q G3q C3q",
+    ],
+  },
+  {
+    id: "burgmuller-candeur",
+    title: "La candeur (Frankness)",
+    composer: "Friedrich Burgmüller",
+    life: "1806–1874",
+    work: "25 Études faciles, Op. 100 No. 1",
+    excerpt: "bars 1–8",
+    level: 4,
+    key: "C",
+    time: [4, 4],
+    tempo: 72,
+    character: "Moderato",
+    source: { edition: "Collection Litolff", typesetter: "Bas Wassink", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=202" },
+    rh: [
+      "!p G5e( E5e D5e C5e) G5e( E5e D5e C5e)",
+      "!> C6e( A5e G5e F5e) !. C6e( A5e G5e F5e)",
+      "G5e( E5e D5e C5e B4e C5e E5e F5e)",
+      "G5e( E5e D5e C5e B4e C5e D5e E5e)",
+      "G5e( F5e E5e D5e) G5e( F5e E5e D5e)",
+      "F5e( E5e D5e C5e) F5e( E5e D5e C5e)",
+      "!< B4e( A4e C5e B4e !. D5e C5e B4e A4e",
+      "G4e B4e C5e D5e G5q) rq",
+    ],
+    lh: [
+      "C3+E3+G3w",
+      "C3+F3+A3w",
+      "C3+E3+G3w~",
+      "C3+E3+G3w",
+      "B2+F3+G3w",
+      "C3+E3+G3w",
+      "D3+F#3+C4w",
+      "G3+B3h. rq",
+    ],
+  },
+  {
+    id: "beethoven-fur-elise",
+    title: "Für Elise",
+    composer: "Ludwig van Beethoven",
+    life: "1770–1827",
+    work: "Bagatelle in A minor, WoO 59 (1810)",
+    excerpt: "bars 1–8 (with upbeat)",
+    level: 5,
+    key: "Am",
+    time: [3, 8],
+    tempo: 48,
+    pickup: true,
+    character: "Poco moto",
+    source: { edition: "Breitkopf & Härtel edition (1888)", typesetter: "Stelios Samelis", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=931" },
+    rh: [
+      "!clef:treble !pp E5s D#5s",
+      "E5s D#5s E5s B4s D5s C5s",
+      "A4e rs C4s E4s A4s",
+      "B4e rs E4s G#4s B4s",
+      "C5e rs E4s E5s D#5s",
+      "E5s D#5s E5s B4s D5s C5s",
+      "A4e rs C4s E4s A4s",
+      "B4e rs E4s C5s B4s",
+      "A4e re",
+    ],
+    lh: [
+      "!clef:bass !pp re",
+      "rq.",
+      "A2s E3s A3s rs re",
+      "E2s E3s G#3s rs re",
+      "A2s E3s A3s rs re",
+      "rq.",
+      "A2s E3s A3s rs re",
+      "E2s E3s G#3s rs re",
+      "A2s E3s A3s rs",
+    ],
+  },
+  {
+    id: "clementi-op36-1",
+    title: "Sonatina in C",
+    composer: "Muzio Clementi",
+    life: "1752–1832",
+    work: "Sonatina in C major, Op. 36 No. 1, first movement",
+    excerpt: "bars 1–8",
+    level: 5,
+    key: "C",
+    time: [2, 2],
+    tempo: 56,
+    character: "Spiritoso",
+    source: { edition: "Schirmer Sonatina Album (1893)", typesetter: "Brian D. Rude", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=804" },
+    rh: [
+      "!clef:treble C5q E5e C5e G4q G4q",
+      "C5q E5e C5e G4q G5q",
+      "F5e E5e D5e C5e B4e C5e B4e C5e",
+      "D5e C5e B4e A4e G4q rq",
+      "C5q E5e C5e G4q G4q",
+      "E5q G5e E5e C5q E5e C5e",
+      "D5e B4e C5e A4e B4e G4e A4e F#4e",
+      "G4e A4e B4e C5e D5e E5e F#5e G5e",
+    ],
+    lh: [
+      "!clef:bass C3q rq rh",
+      "C3q rq rh",
+      "C3q rq C3q rq",
+      "G2q rq G3e F3e E3e D3e",
+      "C3q rq rh",
+      "C4q rq rq F#3q",
+      "G3q C3q D3q D2q",
+      "G2q rq rh",
+    ],
+  },
+  {
+    id: "kuhlau-op20-1",
+    title: "Sonatina in C",
+    composer: "Friedrich Kuhlau",
+    life: "1786–1832",
+    work: "Sonatina in C major, Op. 20 No. 1, first movement",
+    excerpt: "bars 1–8",
+    level: 6,
+    key: "C",
+    time: [4, 4],
+    tempo: 80,
+    character: "Allegro",
+    source: { edition: "B. Schott's Söhne edition", typesetter: "Bas Wassink", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=232" },
+    rh: [
+      "!p C5h E5h",
+      "G5h~ G5e G5e G5e G5e",
+      "G5q C6q E6q. C6e",
+      "C6h( B5q) re B5e",
+      "D6h( F5q) re F5e",
+      "E5h( G5q) re E5e",
+      "C#5e D5e F5e E5e D5e A5e F5e D5e",
+      "C5e B4e D5e B4e G4q rq",
+    ],
+    lh: [
+      "!clef:treble C4e G4e E4e G4e C4e G4e E4e G4e",
+      "C4e G4e E4e G4e C4e G4e E4e G4e",
+      "C4e G4e E4e G4e C4e G4e E4e G4e",
+      "D4e G4e F4e G4e D4e G4e F4e G4e",
+      "B3e G4e D4e G4e B3e G4e D4e G4e",
+      "C4e G4e E4e G4e C4e G4e E4e G4e",
+      "F4+A4w",
+      "G4q rq re !clef:bass G2e A2e B2e",
+    ],
+  },
+  {
+    id: "burgmuller-arabesque",
+    title: "L'Arabesque",
+    composer: "Friedrich Burgmüller",
+    life: "1806–1874",
+    work: "25 Études faciles, Op. 100 No. 2",
+    excerpt: "bars 1–11",
+    level: 7,
+    key: "Am",
+    time: [2, 4],
+    tempo: 76,
+    character: "Allegro scherzando",
+    source: { edition: "Collection Litolff", typesetter: "Bas Wassink", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=203" },
+    rh: [
+      "rh",
+      "rh",
+      "A4s( B4s C5s B4s A4e*) re",
+      "A4s( B4s C5s D5s E5e*) re",
+      "D5s( E5s F5s G5s A5e*) re",
+      "A5s( B5s C6s D6s E6e*) re",
+      "re E5e* E5e( F5e",
+      "D5e*) re D5q~^",
+      "D5e G5e( D5e E5e",
+      "C5e*) re !sf E5q",
+      "C5q C6e* re",
+    ],
+    lh: [
+      "!p A3+C4+E4q* A3+C4+E4q*",
+      "A3+C4+E4q* A3+C4+E4q*",
+      "A3+C4+E4q A3+C4+E4q",
+      "A3+C4+E4q A3+C4+E4q",
+      "!< A3+D4+F4q A3+D4+F4q",
+      "A3+C4+E4q A3+C4+E4q",
+      "G3+C4+E4q G3+C4+E4q",
+      "G3+B3+F4q G3+B3+F4q",
+      "G3+B3+F4q G3+B3+F4q",
+      "C4+E4e re E4q",
+      "C4+E4q. re",
+    ],
+  },
+  {
+    id: "bach-invention-8",
+    title: "Invention No. 8 in F",
+    composer: "Johann Sebastian Bach",
+    life: "1685–1750",
+    work: "Two-Part Invention No. 8 in F major, BWV 779",
+    excerpt: "bars 1–12",
+    level: 8,
+    key: "F",
+    time: [3, 4],
+    tempo: 72,
+    source: { edition: "Bach-Gesellschaft edition", typesetter: "Allen Garvin", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=61" },
+    rh: [
+      "re F4e A4e F4e C5e F4e",
+      "F5e E5s D5s C5s D5s C5s Bb4s A4s Bb4s A4s G4s",
+      "F4e A4e C5e A4e F5e C5e",
+      "A5s C6s Bb5s C6s A5s C6s Bb5s C6s A5s C6s Bb5s C6s",
+      "F5s A5s G5s A5s F5s A5s G5s A5s F5s A5s G5s A5s",
+      "D5s F5s E5s F5s D5s F5s E5s F5s D5s F5s E5s F5s",
+      "B4e G4e D5e B4e F5e D5e",
+      "G5s A5s G5s F5s E5s F5s E5s D5s C5s D5s C5s Bb4s",
+      "A4e D5s C5s B4s C5s B4s A4s G4s A4s G4s F4s",
+      "E4s F4s E4s D4s C4e C5s B4s C5e E4e",
+      "F4e C5e E4e C5e D4e B4e",
+      "C5q rq rq",
+    ],
+    lh: [
+      "!clef:bass rh.",
+      "re F3e A3e F3e C4e F3e",
+      "F4e E4s D4s C4s D4s C4s Bb3s A3s Bb3s A3s G3s",
+      "F3e A3e C4e A3e F4e C4e",
+      "!clef:treble A4s C5s Bb4s C5s A4s C5s Bb4s C5s A4s C5s Bb4s C5s",
+      "F4s A4s G4s A4s F4s A4s G4s A4s F4s A4s G4s A4s",
+      "D4s F4s E4s F4s D4s F4s E4s F4s D4s F4s E4s F4s",
+      "!clef:bass B3e G3e C4e G3e E4e C4e",
+      "F4s G4s F4s E4s D4s E4s D4s C4s B3s C4s B3s A3s",
+      "G3e C4s B3s A3s B3s A3s G3s F3s G3s F3s E3s",
+      "D3s E3s D3s C3s G3s F3s E3s F3s G3e G2e",
+      "re C3e E3e C3e G3e C3e",
+    ],
+  },
+  {
+    id: "chopin-prelude-4",
+    title: "Prelude in E minor",
+    composer: "Frédéric Chopin",
+    life: "1810–1849",
+    work: "Prelude in E minor, Op. 28 No. 4",
+    collection: "24 Preludes, Op. 28 (1839)",
+    excerpt: "bars 1–8 (with upbeat)",
+    level: 8,
+    key: "Em",
+    time: [2, 2],
+    tempo: 40,
+    pickup: true,
+    character: "Largo",
+    source: { edition: "Peters edition (1879)", typesetter: "Magnus Lewis-Smith", url: "https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=468" },
+    rh: [
+      "!clef:treble !p B3e.( B4s",
+      "B4h. C5q",
+      "B4h. C5q",
+      "B4h. C5q",
+      "B4h. Bb4q",
+      "A4h. B4q",
+      "A4h. B4q",
+      "A4h. B4e. A4s",
+      "A4h.) G#4q^",
+    ],
+    lh: [
+      "!clef:bass rq",
+      "G3+B3+E4e( G3+B3+E4e G3+B3+E4e G3+B3+E4e G3+B3+E4e G3+B3+E4e G3+B3+E4e G3+B3+E4e",
+      "F#3+A3+E4e F#3+A3+E4e F#3+A3+E4e F#3+A3+E4e F#3+A3+D#4e F#3+A3+D#4e F#3+A3+D#4e F#3+A3+D#4e",
+      "F3+A3+D#4e F3+A3+D#4e F3+A3+D#4e F3+A3+D#4e F3+A3+D4e F3+A3+D4e F3+G#3+D4e F3+G#3+D4e",
+      "E3+G#3+D4e E3+G#3+D4e E3+G#3+D4e E3+G#3+D4e E3+G3+D4e E3+G3+D4e E3+G3+C#4e E3+G3+C#4e",
+      "E3+G3+C4e E3+G3+C4e E3+G3+C4e E3+G3+C4e E3+F#3+C4e E3+F#3+C4e E3+F#3+C4e E3+F#3+C4e",
+      "E3+F#3+C4e E3+F#3+C4e E3+F#3+C4e E3+F#3+C4e D#3+F#3+C4e D#3+F#3+C4e D#3+F#3+C4e D#3+F#3+C4e",
+      "D3+F#3+C4e D3+F#3+C4e D3+F#3+C4e D3+F#3+C4e D3+F#3+C4e D3+F#3+C4e D3+F#3+C4e D3+F#3+C4e",
+      "D3+F3+C4e D3+F3+C4e D3+F3+C4e D3+F3+C4e D3+F3+B3e D3+F3+B3e D3+F3+B3e D3+F3+B3e",
+    ],
+  },
+];
+
+const NOTE = /^(r|[A-G](?:##|#|bb|b)?-?\d(?:\+[A-G](?:##|#|bb|b)?-?\d)*)(w|h\.|h|q\.|q|e\.|e|s|t)(~?)([*^_]*)([()]*)$/;
+
+// Parses one bar. `marks` collects expression marks with their event index.
+function parseBar(text, marks = null) {
+  const events = [];
+  let pre = [];
+  for (const tok of text.trim().split(/\s+/)) {
+    if (tok.startsWith('!')) {
+      if (tok === '!.') {
+        if (marks) marks.push({ at: events.length - 1, kind: 'end' });
+      } else {
+        pre.push(tok.slice(1));
+      }
+      continue;
+    }
+    const m = NOTE.exec(tok);
     if (!m) throw new Error(`Bad token "${tok}"`);
     const rest = m[1] === 'r';
-    const pitch = rest ? null : parsePitch(m[1]);
-    return { ticks: DUR[m[2]], rest, tuplet: false, tie: m[3] === '~', pitch, midi: rest ? null : pitchToMidi(pitch) };
+    const ev = { ticks: DUR[m[2]], rest, tuplet: m[2] === 't', tie: m[3] === '~' };
+    if (!rest) {
+      const chord = m[1].split('+').map(parsePitch);
+      const midis = chord.map(pitchToMidi);
+      if (chord.length > 1) {
+        ev.chord = chord;
+        ev.midis = midis;
+      }
+      // the top note is the one a melody is heard by
+      ev.pitch = chord[chord.length - 1];
+      ev.midi = midis[midis.length - 1];
+    } else {
+      ev.pitch = null;
+      ev.midi = null;
+    }
+    const at = events.length;
+    for (const p of pre) {
+      if (p.startsWith('clef:')) ev.clef = p.slice(5);
+      else if (marks) marks.push({ at, kind: p === '<' || p === '>' ? 'hairpin' : 'dyn', mark: p });
+    }
+    pre = [];
+    if (marks && !rest) {
+      for (const c of m[4]) marks.push({ at, kind: 'artic', mark: MARK[c] });
+      for (const c of m[5]) marks.push({ at, kind: c === '(' ? 'slurStart' : 'slurEnd' });
+    }
+    events.push(ev);
+  }
+  return events;
+}
+
+const ticksOf = (events) => events.reduce((a, e) => a + e.ticks, 0);
+
+// The accompanying hand's chords are stored low to high; its "midi" is the bass note.
+function asAccompaniment(events) {
+  return events.map((e) => {
+    if (e.rest) return e;
+    const chord = e.chord || [e.pitch];
+    const midis = e.midis || [e.midi];
+    return { ...e, chord, midis, pitch: chord[0], midi: midis[0] };
   });
+}
+
+// The key is for the student to read from the score, so titles shown while practising leave it
+// out ("Minuet in G minor, BWV Anh. 115" -> "Minuet, BWV Anh. 115"); the full title is kept
+// for the credits.
+export function keyFree(text) {
+  return text.replace(/\s+in [A-G](?:♭|♯|b|#| flat| sharp)?(?: major| minor)?(?=[,\s)]|$)/g, '').replace(/\s+,/g, ',');
+}
+
+function credit(piece) {
+  if (!piece.composer) return { line: piece.credit || '' };
+  return {
+    line: `${piece.composer} · ${keyFree(piece.work)}`,
+    composer: piece.composer,
+    life: piece.life,
+    note: piece.note || '',
+    work: piece.work,
+    collection: piece.collection || '',
+    excerpt: piece.excerpt || '',
+    source: piece.source || null,
+  };
+}
+
+function buildTwoHands(piece) {
+  const expression = { character: piece.character || null, dynamics: [], hairpins: [], slurs: [], artics: [] };
+  const open = [null, null]; // a hairpin waiting for its end, per voice
+  const measures = piece.rh.map((rhText, i) => {
+    const marks = [[], []];
+    const events = parseBar(rhText, marks[0]);
+    const acc = asAccompaniment(parseBar(piece.lh[i], marks[1]));
+    const ticks = ticksOf(events);
+    if (ticksOf(acc) !== ticks) throw new Error(`${piece.id}: bar ${i + 1} hands differ in length`);
+    // expression marks -> refs
+    marks.forEach((list, voice) => {
+      const ref = (at) => (voice ? [i, at, 1] : [i, at]);
+      for (const mk of list) {
+        if (mk.kind === 'dyn') expression.dynamics.push({ ref: ref(mk.at), mark: mk.mark });
+        else if (mk.kind === 'artic') expression.artics.push({ ref: ref(mk.at), type: mk.mark });
+        else if (mk.kind === 'hairpin') open[voice] = { type: mk.mark === '<' ? 'cresc' : 'dim', from: ref(mk.at) };
+        else if (mk.kind === 'end' && open[voice] && mk.at >= 0) {
+          const h = open[voice];
+          const to = ref(mk.at);
+          if (to[0] > h.from[0] || to[1] > h.from[1]) expression.hairpins.push({ ...h, to });
+          open[voice] = null;
+        }
+      }
+    });
+    return { hand: 'R', ticks, pickup: !!piece.pickup && i === 0, events, acc: { hand: 'L', events: acc } };
+  });
+  // slurs (melody voice): every note from the one that starts the slur to the one that ends it
+  const noteRefs = [];
+  measures.forEach((m, mi) => m.events.forEach((e, ei) => {
+    if (!e.rest) noteRefs.push([mi, ei]);
+  }));
+  const key = (r) => `${r[0]}:${r[1]}`;
+  const order = new Map(noteRefs.map((r, k) => [key(r), k]));
+  let start = null;
+  piece.rh.forEach((text, mi) => {
+    const list = [];
+    parseBar(text, list);
+    for (const mk of list) {
+      if (mk.kind === 'slurStart') start = [mi, mk.at];
+      else if (mk.kind === 'slurEnd' && start) {
+        const a = order.get(key(start));
+        const b = order.get(key([mi, mk.at]));
+        if (a !== undefined && b !== undefined && b > a) expression.slurs.push({ notes: noteRefs.slice(a, b + 1) });
+        start = null;
+      }
+    }
+  });
+  // a dynamic marked in both staves at the same moment is printed once
+  const tickOf = ([mi, ei, acc]) => {
+    const list = acc ? measures[mi].acc.events : measures[mi].events;
+    return `${mi}:${ticksOf(list.slice(0, ei))}`;
+  };
+  const seen = new Set();
+  expression.dynamics = expression.dynamics.filter((d) => {
+    const k = `${tickOf(d.ref)}:${d.mark}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  const pickupTicks = piece.pickup ? measures[0].ticks : 0;
+  return { measures, pickupTicks, expression };
 }
 
 function build(piece) {
   const meter = meterInfo(piece.time);
-  const measures = piece.bars.map((text, i) => {
-    const events = parseBar(text);
-    const ticks = events.reduce((a, e) => a + e.ticks, 0);
-    const isPickup = !!piece.pickup && i === 0;
-    return { hand: piece.hands ? piece.hands[piece.pickup ? Math.max(0, i - 1) : i] : piece.hand, ticks, pickup: isPickup, events };
-  });
+  let measures;
+  let pickupTicks;
+  let expression = null;
+  if (piece.rh) {
+    ({ measures, pickupTicks, expression } = buildTwoHands(piece));
+  } else {
+    measures = piece.bars.map((text, i) => {
+      const events = parseBar(text);
+      const isPickup = !!piece.pickup && i === 0;
+      return { hand: piece.hands ? piece.hands[piece.pickup ? Math.max(0, i - 1) : i] : piece.hand, ticks: ticksOf(events), pickup: isPickup, events };
+    });
+    pickupTicks = piece.pickup ? measures[0].ticks : 0;
+  }
+  const c = credit(piece);
   return {
     id: `lib-${piece.id}`,
     source: 'library',
     levelId: piece.level,
-    title: piece.title,
-    subtitle: piece.credit,
+    title: keyFree(piece.title),
+    subtitle: c.line,
+    credit: c,
     key: piece.key,
     time: piece.time,
     tempo: piece.tempo,
-    pickupTicks: piece.pickup ? measures[0].ticks : 0,
+    pickupTicks,
     measures,
     barTicks: meter.barTicks,
+    ...(expression ? { expression } : {}),
   };
 }
 
-export const LIBRARY = PIECES.map(build);
+export const LIBRARY = [...PIECES, ...COMPOSER_PIECES].map(build).sort((a, b) => a.levelId - b.levelId);
 
 export function libraryPiece(id) {
   return LIBRARY.find((p) => p.id === id) || null;

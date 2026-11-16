@@ -13,7 +13,7 @@
 // Generation is deterministic for a given (level, seed) so a piece can be replayed.
 
 import {
-  keyInfo, meterInfo, splitTicks, scalePitch, pitchToMidi, chromaticLowerNeighbour, mod,
+  keyInfo, meterInfo, splitTicks, scalePitch, pitchToMidi, chromaticLowerNeighbour, mod, DURATIONS,
 } from './theory.js';
 import { levelById } from './levels.js';
 
@@ -707,7 +707,7 @@ function addExpression(r, level, key, meter, tempo, plan, slots, measures) {
       const kind = pickW(r, [['both', 1.2], ['cresc', 1], ['dim', p === lastP ? 1.6 : 0.8]]);
       if (kind !== 'dim') {
         let from = 0;
-        while (from < peak && mine[from].measure < mine[peak].measure - 1) from++;
+        while (from < peak && (mine[from].handover || mine[from].measure < mine[peak].measure - 1)) from++;
         if (peak - from >= 2) out.hairpins.push({ type: 'cresc', from: mine[from].refs[0], to: mine[peak].refs[0] });
       }
       if (kind !== 'cresc') {
@@ -731,6 +731,7 @@ function addExpression(r, level, key, meter, tempo, plan, slots, measures) {
           group = [];
         };
         mine.forEach((s, i) => {
+          if (s.handover) return;
           if (group.length && Math.floor((s.measure - startBar) / 2) !== Math.floor((group[0].measure - startBar) / 2)) flush();
           group.push(s);
           if (gapAfter(i)) flush();
@@ -746,6 +747,7 @@ function addExpression(r, level, key, meter, tempo, plan, slots, measures) {
           run = [];
         };
         mine.forEach((s, i) => {
+          if (s.handover) return;
           const short = s.end - s.start <= 24;
           if (short && run.length && run[0].measure === s.measure && run[run.length - 1].end === s.start) run.push(s);
           else {
@@ -758,7 +760,7 @@ function addExpression(r, level, key, meter, tempo, plan, slots, measures) {
         const want = st === 'detached' ? 0.6 : 0.5;
         mine.forEach((s, i) => {
           const d = s.end - s.start;
-          if (i === mine.length - 1 || marked.has(s) || !plain(s)) return;
+          if (i === mine.length - 1 || marked.has(s) || !plain(s) || s.handover) return;
           const ok = st === 'detached' ? (d <= 48 && d !== 36 && (level.id >= 6 || d >= 24)) : d === 48 || (meter.compound && d === 24 && !marked.has(s));
           if (ok && r() < want) {
             out.artics.push({ ref: s.refs[0], type: 'a.' });
@@ -922,6 +924,42 @@ function buildScore(level, seed, attempt) {
     }
   }
 
+  // mid-bar hand changes (AMEB Grade 2: "switching between hands without rests"): when the next
+  // phrase is in the other hand, this hand stops a beat early and the other comes in on the
+  // last beat of the bar. Those notes are stored as the other hand's part (`acc.handover`)
+  // but belong to the next phrase's melody.
+  if (level.handover && !level.together && !meter.irregular && !meter.compound) {
+    for (let mi = 0; mi < measures.length - 1; mi++) {
+      const a = measures[mi];
+      const b = measures[mi + 1];
+      if (a.pickup || a.phrase === b.phrase || a.hand === b.hand || r() >= level.handover) continue;
+      const cut = a.ticks - 48;
+      const keep = [];
+      let t = 0;
+      for (const ev of a.events) {
+        if (t >= cut) break;
+        if (t + ev.ticks <= cut) {
+          keep.push(ev);
+          t += ev.ticks;
+          continue;
+        }
+        const len = cut - t;
+        if (!ev.tuplet && DURATIONS[len] && !DURATIONS[len].tuplet) {
+          keep.push({ ...ev, ticks: len, tie: false });
+          t = cut;
+        }
+        break;
+      }
+      const lastNote = [...keep].reverse().find((e) => !e.rest);
+      if (t !== cut || !lastNote || keep[keep.length - 1].rest) continue;
+      keep[keep.length - 1].tie = false;
+      a.events = [...keep, { ticks: 48, rest: true, tuplet: false, tie: false }];
+      const lead = (meter.num === 4 && cut === 144 ? [96, 48] : splitTicks(cut, meter)).map((ticks) => ({ ticks, rest: true, tuplet: false, tie: false }));
+      const entry = level.rhythm.simple.ee && r() < 0.5 ? [24, 24] : [48];
+      a.acc = { hand: b.hand, handover: true, phrase: b.phrase, chords: [], events: [...lead, ...entry.map((ticks) => ({ ticks, rest: false, tuplet: false, tie: false }))] };
+    }
+  }
+
   // ---- pass 2: pitch
   let shapes;
   let bounds;
@@ -965,6 +1003,17 @@ function buildScore(level, seed, attempt) {
       open.end = tick;
       if (!ev.tie) open = null;
     });
+    // the other hand coming in at the end of the bar starts the next phrase
+    if (measure.acc && measure.acc.handover) {
+      let t2 = measure.start;
+      measure.acc.events.forEach((ev, ei) => {
+        const at = t2;
+        t2 += ev.ticks;
+        if (ev.rest) return;
+        slots.push({ events: [ev], refs: [[mi, ei, 1]], phrase: measure.acc.phrase, hand: measure.acc.hand, measure: mi, indexInBar: 100 + ei, deg: 0, start: at, end: t2, handover: true });
+      });
+      open = null;
+    }
   });
 
   const firstBar = pickupTicks ? 1 : 0;
@@ -1050,6 +1099,10 @@ function buildScore(level, seed, attempt) {
       ev.pitch = slot.pitch;
       ev.midi = pitchToMidi(slot.pitch);
       if (slot.chromatic) ev.chromatic = true;
+      if (slot.handover) {
+        ev.chord = [ev.pitch];
+        ev.midis = [ev.midi];
+      }
     }
   }
 
@@ -1095,7 +1148,7 @@ export function flattenScore(score) {
   const barStarts = [];
   let tick = 0;
   const open = [null, null];
-  const walk = (events, mi, hand, start, voice) => {
+  const walk = (events, mi, hand, start, voice, melodic = false) => {
     let t = start;
     events.forEach((ev, ei) => {
       const ref = voice ? [mi, ei, 1] : [mi, ei];
@@ -1106,7 +1159,7 @@ export function flattenScore(score) {
         open[voice].refs.push(ref);
       } else {
         const midis = ev.midis ? ev.midis.slice() : [ev.midi];
-        open[voice] = { voice, midi: ev.midi, pitch: ev.pitch, chord: ev.chord || [ev.pitch], midis, startTick: t, durTicks: ev.ticks, measure: mi, hand, refs: [ref] };
+        open[voice] = { voice, melodic: voice === 0 || melodic, midi: ev.midi, pitch: ev.pitch, chord: ev.chord || [ev.pitch], midis, startTick: t, durTicks: ev.ticks, measure: mi, hand, refs: [ref] };
         raw.push(open[voice]);
       }
       if (!ev.rest && !ev.tie) open[voice] = null;
@@ -1117,7 +1170,7 @@ export function flattenScore(score) {
   score.measures.forEach((measure, mi) => {
     barStarts.push(tick);
     const end = walk(measure.events, mi, measure.hand, tick, 0);
-    if (measure.acc) walk(measure.acc.events, mi, measure.acc.hand, tick, 1);
+    if (measure.acc) walk(measure.acc.events, mi, measure.acc.hand, tick, 1, !!measure.acc.handover);
     else open[1] = null;
     tick = end;
   });
@@ -1132,7 +1185,7 @@ export function flattenScore(score) {
     n.refs.push(...r.refs);
     for (const m of r.midis) if (!n.midis.includes(m)) n.midis.push(m);
     for (const m of r.midis) n.parts.push({ midi: m, durTicks: r.durTicks, hand: r.hand });
-    if (r.voice === 0) {
+    if (r.melodic) {
       Object.assign(n, { midi: r.midi, pitch: r.pitch, durTicks: r.durTicks, hand: r.hand, measure: r.measure, melodic: true });
     } else if (n.midi === null) {
       const top = r.hand === 'R';

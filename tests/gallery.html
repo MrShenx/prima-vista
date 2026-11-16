@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prima Vista — engraving gallery</title>
+  <link rel="stylesheet" href="../css/styles.css">
+  <style>
+    html, body { height: auto; overflow: auto; background: #fff; }
+    body { margin: 16px; font: 13px system-ui, sans-serif; }
+    .item { margin: 0 0 28px; border-bottom: 1px solid #ddd; padding-bottom: 12px; }
+    .item h2 { font: 600 13px system-ui; margin: 0 0 6px; color: #555; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.5/build/cjs/vexflow.js"></script>
+</head>
+<body>
+  <div id="out"></div>
+  <script type="module">
+    // Usage: gallery.html?levels=3,4,5&seeds=1,2,3&w=900&h=600
+    import { generateScore } from '../js/generator.js';
+    import { renderScore } from '../js/notation.js';
+    import { libraryPiece } from '../js/library.js';
+    const q = new URLSearchParams(location.search);
+    const levels = (q.get('levels') || '3,4,5,6,7,8').split(',').map(Number);
+    const seeds = (q.get('seeds') || '1,2').split(',').map(Number);
+    const w = Number(q.get('w') || 900);
+    const h = Number(q.get('h') || 0);
+    const out = document.getElementById('out');
+    // ?pieces=lib-a,lib-b draws library pieces instead of generated ones
+    const jobs = q.get('pieces') ? q.get('pieces').split(',').map((id) => [id, () => libraryPiece(id)]) : levels.flatMap((lv) => seeds.map((seed) => [`Grade level ${lv} · seed ${seed}`, () => generateScore(lv, { seed })]));
+    for (const [label, make] of jobs) {
+      const score = make();
+      const item = document.createElement('div');
+      item.className = 'item';
+      item.innerHTML = `<h2>${label} · ${score.key} ${score.time}</h2>`;
+      const box = document.createElement('div');
+      box.className = 'score-surface';
+      box.style.margin = '0';
+      item.appendChild(box);
+      out.appendChild(item);
+      renderScore(box, score, { availWidth: w, availHeight: h, minZoom: 0.3, maxZoom: Number(q.get('z') || 1.3) });
+    }
+    window.__done = true;
+  </script>
+</body>
+</html>

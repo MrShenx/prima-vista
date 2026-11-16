@@ -22,8 +22,14 @@ browser and never leaves the device.
 - **New pieces on demand** — a rule-based composer (`js/generator.js`) builds each piece from
   phrases, a recurring rhythmic motif, stepwise melody with recovered leaps, a raised leading
   note in minor keys and a proper cadence.
-- **A library of existing melodies** — public-domain tunes, graded (`js/library.js`).
-  Copyright exam books are not reproduced.
+- **A library of existing music** (`js/library.js`), graded: traditional tunes, famous themes
+  (Beethoven, Haydn), and short two-hand excerpts by Petzold, Mozart, Burgmüller, Beethoven,
+  Clementi, Kuhlau, J. S. Bach and Chopin, placed at the grade whose demands they match. Each
+  excerpt keeps the composer's notes and markings and was transcribed from a public-domain
+  Mutopia Project edition (only files the typesetter placed in the public domain); credits,
+  with links, are listed on the Method page. Copyright exam books are not reproduced.
+- **Grades 1–2 follow AMEB's hands-separate reading** — hands take turns, and from Grade 2 they
+  change over mid-bar without a rest; dynamics from Foundation, slurs and staccato from Grade 2.
 - **Three practice steps per piece**, after the staged approach used in tutor books:
   1. **Rhythm** — tap, clap or play; only timing is judged (onset detection).
   2. **Pitch** — no beat; the cursor waits for each right note (pitch detection).
@@ -59,7 +65,7 @@ Then open <http://localhost:8770>. Microphone access needs `https://` or `localh
 
 ## Tests
 
-**Unit suite** — 74 tests cover the theory helpers, the generator's rules at every level
+**Unit suite** — 76 tests cover the theory helpers, the generator's rules at every level
 (400 pieces per level), the library, pitch detection on every piano note C2–C7, onset
 detection, rhythm scoring, and full round trips (score → synthesised piano audio → detectors
 → assessment) including deliberate wrong notes, late notes, skipped notes, tempo changes,
@@ -84,6 +90,10 @@ python3 tests/report_server.py 8771 /tmp/e2e-report.json
 
 then open `http://localhost:8771/tests/e2e.html` in a browser profile that allows audio
 without a click (Firefox: `media.autoplay.default = 0`).
+
+**Engraving gallery** — `/tests/gallery.html` draws many scores on one page for checking the
+notation by eye: `?levels=3,5,8&seeds=1,2&w=1600&z=1.6` (generated pieces) or
+`?pieces=lib-kuhlau-op20-1,lib-chopin-prelude-4` (library pieces).
 
 Add `?sim=1` to the app URL to replace the microphone with a synthesised performance routed
 through the same audio-capture path — useful for checking a deployment end to end.
