@@ -30,12 +30,6 @@ const state = {
   listening: false,
 };
 
-const HINT = {
-  rhythm: 'Press Start, wait for the count-in, then tap, clap or play the rhythm.',
-  pitch: 'Press Start, then play the notes in order — there is no beat in this step.',
-  perform: 'Press Start, wait for the count-in, then play the piece once through.',
-};
-
 const HOW = {
   rhythm: ['Step 1 · Rhythm', 'After the count-in, <strong>tap, clap or play the rhythm</strong> — any notes will do. Only your timing is judged, against your own steady pulse, so keep going whatever happens.'],
   pitch: ['Step 2 · Pitch', 'No beat this time. <strong>Play each note in order</strong>; the highlighted note waits for you. A note found first time turns green. Take as long as you need.'],
@@ -64,6 +58,14 @@ function pct(x) {
   return Math.round(x * 100);
 }
 
+// The note value the metronome mark counts, drawn as a small picture (text note symbols
+// come out at unpredictable sizes from one browser's fallback font to the next).
+function noteGlyph(meter) {
+  const flag = meter.tempoUnit === 24 ? '<path d="M9.4 1.2c.4 3.2 4.2 3.6 3.6 8.2 -.6-2.6-2.2-3.4-3.6-3.8z"/>' : '';
+  const dot = meter.tempoUnit === 72 ? '<circle cx="13.2" cy="15.6" r="1.5"/>' : '';
+  return `<svg class="note-glyph" viewBox="0 0 16 20" aria-hidden="true"><ellipse cx="5.6" cy="15.6" rx="4.2" ry="3" transform="rotate(-22 5.6 15.6)"/><rect x="8.6" y="1.2" width="1.2" height="14.2"/>${flag}${dot}</svg>`;
+}
+
 function preferFlats() {
   return keyInfo(state.score.key).prefersFlats;
 }
@@ -83,14 +85,15 @@ const COUNTING = {
   '12/8': 'four beats of three quavers', '5/8': 'quavers grouped 3 + 2', '7/8': 'quavers grouped 2 + 2 + 3',
 };
 
+// The scan checklist asks questions; each answer stays hidden until the student asks for it.
 function buildScan(score) {
   const key = keyInfo(score.key);
   const meter = meterInfo(score.time);
   const { notes } = flattenScore(score);
   const events = score.measures.flatMap((m) => m.events);
   const items = [];
-  items.push(`<strong>Key:</strong> ${key.label} — ${describeSignature(key)}${key.mode === 'minor' ? '; expect a raised 7th' : ''}.`);
-  items.push(`<strong>Time:</strong> ${meter.key} — ${COUNTING[meter.key]}${score.pickupTicks ? '. It starts on an <strong>upbeat</strong>' : ''}.`);
+  items.push(['What key is it in? Which notes does the key signature change?', `<strong>${key.label}</strong> — ${describeSignature(key)}${key.mode === 'minor' ? '; expect a raised 7th' : ''}.`]);
+  items.push(['What is the time signature? How will you count it?', `<strong>${meter.key}</strong> — ${COUNTING[meter.key]}${score.pickupTicks ? '. It starts on an upbeat' : ''}.`]);
 
   const hands = [];
   for (const hand of ['R', 'L']) {
@@ -106,7 +109,7 @@ function buildScan(score) {
     }
   }
   const first = notes[0];
-  items.push(`<strong>Hands:</strong> ${first.hand === 'R' ? 'right' : 'left'} hand starts on ${pitchLabel(first.pitch)}. ${hands.join('; ')}.`);
+  items.push(['Which hand starts, and on which note? Where does each hand sit?', `The <strong>${first.hand === 'R' ? 'right' : 'left'} hand</strong> starts on ${pitchLabel(first.pitch)}. ${hands.join('; ')}.`]);
 
   const watch = [];
   const accidentals = events.filter((e) => !e.rest && e.pitch.a !== key.sig[e.pitch.l]).length;
@@ -119,21 +122,45 @@ function buildScan(score) {
   let leaps = 0;
   for (let i = 1; i < notes.length; i++) if (notes[i].hand === notes[i - 1].hand && Math.abs(notes[i].midi - notes[i - 1].midi) >= 5) leaps++;
   if (leaps) watch.push(`${leaps} leap${leaps > 1 ? 's' : ''} of a fourth or more`);
-  items.push(`<strong>Patterns:</strong> trace the shape — steps, skips, repeats.${watch.length ? ` Watch for ${watch.join(', ')}.` : ''}`);
+  items.push(['Trace the shape: steps, skips, repeats. What else must you watch for?', watch.length ? `Watch for ${watch.join(', ')}.` : 'Nothing unusual — steps, small skips and repeated notes.']);
 
   let busiest = 0;
   score.measures.forEach((m, i) => {
     if (m.events.length > score.measures[busiest].events.length) busiest = i;
   });
   const barNo = busiest + (score.pickupTicks ? 0 : 1);
-  items.push(`<strong>Hardest bar:</strong> bar ${Math.max(1, barNo)} is the busiest. Hear its rhythm in your head, then choose a tempo you can keep.`);
-  $('scanList').innerHTML = items.map((t) => `<li><span>${t}</span></li>`).join('');
+  items.push(['Which bar looks hardest? Hear its rhythm in your head and choose a tempo you can keep.', `Bar ${Math.max(1, barNo)} is the busiest.`]);
+  $('scanList').innerHTML = items.map(([q, a]) => `<li><span class="q">${q}</span><button class="reveal" type="button" aria-expanded="false">Check</button><span class="a" hidden>${a}</span></li>`).join('');
 }
 
+// Draw the piece to fit the stage. Only if it cannot fit at a readable size does the stage
+// (never the page) scroll; a second pass then leaves room for the scrollbar.
 function drawScore() {
   if (!state.score) return;
-  state.handle = renderScore($('score'), state.score, { tempo: state.tempo });
+  const pane = $('stageScroll');
+  const availWidth = pane.clientWidth - 18;
+  const availHeight = pane.clientHeight - 10;
+  if (availWidth < 50 || availHeight < 50) return;
+  const opts = { tempo: state.tempo, availWidth, availHeight, minZoom: availWidth >= 700 ? 0.62 : 0.7 };
+  state.handle = renderScore($('score'), state.score, opts);
+  if (state.handle && !state.handle.fits) state.handle = renderScore($('score'), state.score, { ...opts, availWidth: availWidth - 14 });
+  pane.scrollTop = 0;
+  state.followed = -1;
   if (state.result && state.handle) state.result.paint();
+}
+
+// Keep the system being played in view when a long piece scrolls inside the stage.
+function follow(measureIndex) {
+  const h = state.handle;
+  if (!h || h.fits) return;
+  const sys = h.systemIndex(measureIndex);
+  if (sys === state.followed) return;
+  state.followed = sys;
+  $('stageScroll').scrollTo({ top: h.systemTop(measureIndex) });
+}
+
+function openSheet(open) {
+  $('sideCol').classList.toggle('is-open', open);
 }
 
 function setPiece(score) {
@@ -143,17 +170,18 @@ function setPiece(score) {
   state.tempo = score.tempo;
   state.result = null;
   $('resultPanel').hidden = true;
-  const key = keyInfo(score.key);
   const meter = meterInfo(score.time);
   $('pieceTitle').textContent = score.title;
   const bars = score.measures.filter((m) => !m.pickup).length;
-  $('pieceMeta').textContent = `${score.subtitle} · ${levelById(score.levelId).name} · ${key.label} · ${meter.key} · ${bars} bars`;
-  $('tempoGlyph').textContent = meter.tempoGlyph;
+  // (the key and time signature are for the student to read from the score, so are not named here)
+  $('pieceMeta').textContent = `${score.subtitle ? `${score.subtitle} · ` : ''}${levelById(score.levelId).name} · ${bars} bars`;
+  openSheet(false);
+  $('tempoGlyph').innerHTML = noteGlyph(meter);
   $('tempoVal').textContent = state.tempo;
   buildScan(score);
   drawScore();
   updateSteps();
-  setStatus(HINT[state.mode]);
+  setStatus('');
   renderBeats();
 }
 
@@ -170,7 +198,7 @@ function renderLevels() {
     return `<button class="level-chip${l.id === state.levelId ? ' is-active' : ''}${secure ? ' is-secure' : ''}" role="tab" aria-selected="${l.id === state.levelId}" data-level="${l.id}">${l.name}<span class="tick" aria-label="secure">✓</span></button>`;
   }).join('');
   const level = levelById(state.levelId);
-  $('levelNote').innerHTML = `<strong>${level.name}.</strong> ${level.summary} <span class="muted">${level.exam}.</span>`;
+  $('levelNote').innerHTML = `<strong>${level.name}.</strong> ${level.summary}`;
 }
 
 function setLevel(id) {
@@ -206,7 +234,7 @@ function setMode(mode) {
     if (state.handle) state.handle.clear();
   }
   updateSteps();
-  setStatus(HINT[mode]);
+  setStatus('');
 }
 
 function renderBeats() {
@@ -251,12 +279,10 @@ function levelFromSamples(samples) {
 
 // ------------------------------------------------------------------ overlay
 
-function showOverlay(kicker, big, sub) {
+function showOverlay(kicker, big) {
   $('overlay').hidden = false;
-  $('overlay').classList.add('is-clear');
   $('overlayKicker').textContent = kicker || '';
   $('overlayBig').textContent = big || '';
-  $('overlaySub').textContent = sub || '';
 }
 
 function hideOverlay() {
@@ -271,6 +297,7 @@ function setRunning(on) {
   btn.classList.toggle('is-stop', on);
   $('newBtn').disabled = on;
   $('libraryBtn').disabled = on;
+  $('optionsBtn').disabled = on;
   $('listenBtn').disabled = on;
 }
 
@@ -331,7 +358,7 @@ function simulatedNotes(exp) {
 async function previewCountdown(run, seconds) {
   return new Promise((resolve) => {
     let left = seconds;
-    showOverlay('Look through', String(left), '');
+    showOverlay('Look through', String(left));
     setStatus('Preview: find the key, the time, the patterns and the hardest bar. Press Start again to skip.');
     run.skipPrep = () => {
       clearInterval(run.interval);
@@ -364,6 +391,7 @@ async function startTimed(kind) {
   }
   if (!useTap && !(await ensureMic())) return;
 
+  engine.master.gain.value = state.sim && state.sim.silent ? 0 : 0.9;
   const run = { kind, cancelled: false, onsets: [], frames: [], tap: useTap };
   state.run = run;
   setRunning(true);
@@ -396,7 +424,6 @@ async function startTimed(kind) {
     });
   }
   for (const beat of beats) if (beat.countIn || state.opts.click) engine.click(beat.time, beat.b === 0);
-  const countInBeats = beats.filter((b) => b.countIn).length;
 
   // analysis: the two detectors are fed the same audio but work independently
   const sr = engine.sampleRate;
@@ -423,7 +450,7 @@ async function startTimed(kind) {
   if (state.sim) await engine.playNotes(simulatedNotes(exp), zero, { intoCapture: true, audible: !state.sim.silent });
 
   setStatus(useTap ? 'Tap the space bar (or the Tap button) in rhythm after the count-in.' : kind === 'rhythm' ? 'Clap, tap or play the rhythm after the count-in.' : 'Play after the count-in. Keep going!');
-  showOverlay('Count-in', '', '');
+  showOverlay('Count-in', '');
 
   let lastBeat = -1;
   let lastBar = -1;
@@ -440,11 +467,10 @@ async function startTimed(kind) {
       dots.forEach((d, i) => d.classList.toggle('is-on', i === beats[bi].b));
       setTimeout(() => dots.forEach((d) => d.classList.remove('is-on')), 110);
       if (beats[bi].countIn) {
-        const left = countInBeats - bi;
-        showOverlay('Count-in', String(beats[bi].b + 1), left === 1 ? 'Ready…' : '');
+        showOverlay('Count-in', String(beats[bi].b + 1));
       }
     }
-    if (now >= firstNote - 0.03 && $('overlayKicker').textContent === 'Count-in') showOverlay('', useTap ? 'Tap' : 'Listening', '');
+    if (now >= firstNote - 0.03 && $('overlayKicker').textContent === 'Count-in') showOverlay('', useTap ? 'Tap' : 'Listening');
     // current bar
     const t = now - zero;
     let mi = -1;
@@ -453,6 +479,7 @@ async function startTimed(kind) {
       if (state.opts.ahead && lastBar >= 0) state.handle.fadeMeasure(lastBar, false);
       lastBar = mi;
       state.handle.setBar(mi);
+      follow(mi);
       if (state.opts.ahead && mi < barStarts.length - 1) state.handle.fadeMeasure(mi, true);
     }
     if (now >= endTime) {
@@ -494,6 +521,7 @@ async function startPitch() {
   }
   if (!(await ensureMic())) return;
   const exp = expectedNotes(score, state.tempo);
+  engine.master.gain.value = state.sim && state.sim.silent ? 0 : 0.9;
   const run = { kind: 'pitch', cancelled: false };
   state.run = run;
   setRunning(true);
@@ -504,7 +532,7 @@ async function startPitch() {
   const follower = new PitchFollower(exp.notes);
   const handle = state.handle;
   handle.setCurrent(exp.notes[0].refs);
-  showOverlay('', 'Listening', '');
+  showOverlay('', 'Listening');
   setStatus('Play the highlighted note. It moves on when it hears the right pitch.');
 
   const finish = () => {
@@ -537,6 +565,7 @@ async function startPitch() {
           run.timer = setTimeout(finish, 500);
         } else {
           handle.setCurrent(exp.notes[follower.index].refs);
+          follow(exp.notes[follower.index].measure);
         }
       }
     }
@@ -575,7 +604,7 @@ function showResult(kind, exp, result) {
     rings = ring('Rhythm', result.score);
     stats = stat('on time', c.ok, 'ok') + stat('early', c.early, 'warn') + stat('late', c.late - c.hesitations, 'warn') + stat(c.hesitations === 1 ? 'hesitation' : 'hesitations', c.hesitations, 'warn') + stat('missed', c.missed, 'bad') + stat('extra', c.extra, '');
     const hit = c.ok + c.early + c.late;
-    if (hit >= 2) stats += `<li>Your tempo: <strong>${meterInfo(score.time).tempoGlyph} = ${Math.round(state.tempo / result.ratio)}</strong></li>`;
+    if (hit >= 2) stats += `<li>Your tempo: <strong>${noteGlyph(meterInfo(score.time))} = ${Math.round(state.tempo / result.ratio)}</strong></li>`;
     headline = 'Rhythm result';
     saved = result.score;
   } else if (kind === 'pitch') {
@@ -588,7 +617,7 @@ function showResult(kind, exp, result) {
     rings = ring('Pitch', result.pitchScore) + ring('Rhythm', result.rhythmScore);
     stats = stat('right notes', c.pitchCorrect, 'ok') + stat('wrong notes', c.pitchWrong, 'bad') + stat('unclear', c.pitchUnclear, '') + stat('on time', c.ok, 'ok') + stat('early', c.early, 'warn') + stat('late', c.late - c.hesitations, 'warn') + stat(c.hesitations === 1 ? 'hesitation' : 'hesitations', c.hesitations, 'warn') + stat('missed', c.missed, 'bad');
     const hit = c.ok + c.early + c.late;
-    if (hit >= 2) stats += `<li>Your tempo: <strong>${meterInfo(score.time).tempoGlyph} = ${Math.round(state.tempo / result.rhythm.ratio)}</strong></li>`;
+    if (hit >= 2) stats += `<li>Your tempo: <strong>${noteGlyph(meterInfo(score.time))} = ${Math.round(state.tempo / result.rhythm.ratio)}</strong></li>`;
     headline = 'Performance result';
     saved = result.score;
   }
@@ -639,7 +668,7 @@ function showResult(kind, exp, result) {
   $('slips').innerHTML = fb.slips.map((s) => `<li>${s.text}</li>`).join('');
 
   if (!state.sim || state.sim.record) {
-    store.addAttempt({ level: score.levelId, mode: kind, score: saved, piece: score.id, source: score.source, title: `${score.title}${score.source === 'generated' ? ` ${score.subtitle}` : ''}`, pitch: kind === 'perform' ? result.pitchScore : undefined, rhythm: kind === 'perform' ? result.rhythmScore : undefined });
+    store.addAttempt({ level: score.levelId, mode: kind, score: saved, piece: score.id, source: score.source, title: score.title, pitch: kind === 'perform' ? result.pitchScore : undefined, rhythm: kind === 'perform' ? result.rhythmScore : undefined });
   }
   if (saved >= 0.8) {
     state.stepsDone[score.id] = { ...(state.stepsDone[score.id] || {}), [kind]: true };
@@ -651,13 +680,12 @@ function showResult(kind, exp, result) {
   const nextBtn = $('nextBtn');
   nextBtn.textContent = nextMode ? `Next: ${nextMode === 'pitch' ? 'Pitch' : 'Perform'}` : 'Next piece';
   nextBtn.onclick = () => {
+    openSheet(false);
     if (nextMode) {
       setMode(nextMode);
-      $('stage').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } else {
       newPiece();
       setMode('rhythm');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -671,7 +699,6 @@ function showResult(kind, exp, result) {
     $('advanceBtn').onclick = () => {
       setLevel(up.id);
       setMode('rhythm');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     };
   } else {
     adv.hidden = true;
@@ -679,7 +706,9 @@ function showResult(kind, exp, result) {
 
   $('resultPanel').hidden = false;
   setStatus(kind === 'pitch' && result.unplayed ? 'Stopped before the end.' : '');
-  if (!state.sim) $('resultPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('sideCol').scrollTop = 0;
+  $('stageScroll').scrollTop = 0;
+  openSheet(true);
   window.dispatchEvent(new CustomEvent('pv:result', { detail: { kind, result } }));
 }
 
@@ -748,10 +777,7 @@ function renderSpec() {
 }
 
 function renderLibrary() {
-  $('libList').innerHTML = LIBRARY.map((p) => {
-    const key = keyInfo(p.key);
-    return `<li><button class="lib-item" type="button" data-piece="${p.id}"><strong>${p.title}</strong><small>${p.subtitle} · ${key.label} · ${p.time[0]}/${p.time[1]}</small><span class="pill">${levelById(p.levelId).name}</span></button></li>`;
-  }).join('');
+  $('libList').innerHTML = LIBRARY.map((p) => `<li><button class="lib-item" type="button" data-piece="${p.id}"><strong>${p.title}</strong><small>${p.subtitle}</small><span class="pill">${levelById(p.levelId).name}</span></button></li>`).join('');
 }
 
 // ------------------------------------------------------------------ navigation + wiring
@@ -763,6 +789,8 @@ function showView(name) {
     v.hidden = v.id !== `view-${name}`;
   });
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', t.dataset.view === name));
+  document.body.dataset.view = name;
+  openSheet(false);
   if (name === 'progress') renderProgress();
   if (name === 'practice') drawScore();
   window.scrollTo({ top: 0 });
@@ -805,6 +833,7 @@ function init() {
   });
   document.querySelectorAll('.step').forEach((el) => el.addEventListener('click', () => setMode(el.dataset.mode)));
   document.querySelectorAll('.tab').forEach((el) => el.addEventListener('click', () => showView(el.dataset.view)));
+  document.body.dataset.view = 'practice';
   $('newBtn').addEventListener('click', newPiece);
   $('startBtn').addEventListener('click', () => {
     if (state.run && state.run.skipPrep) state.run.skipPrep();
@@ -812,7 +841,7 @@ function init() {
   });
   $('listenBtn').addEventListener('click', listen);
   $('againBtn').addEventListener('click', () => {
-    $('stage').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    openSheet(false);
     start();
   });
   $('tempoDown').addEventListener('click', () => changeTempo(-1));
@@ -838,6 +867,27 @@ function init() {
     }
   });
 
+  window.addEventListener('keyup', (e) => {
+    // Firefox activates a focused button on key-up; keep Space for tapping only
+    if (e.code === 'Space' && state.run && state.run.tap) e.preventDefault();
+  });
+  $('scanList').addEventListener('click', (e) => {
+    const btn = e.target.closest('.reveal');
+    if (!btn) return;
+    const answer = btn.parentElement.querySelector('.a');
+    answer.hidden = !answer.hidden;
+    btn.textContent = answer.hidden ? 'Check' : 'Hide';
+    btn.setAttribute('aria-expanded', String(!answer.hidden));
+  });
+  const optDialog = $('optionsDialog');
+  $('optionsBtn').addEventListener('click', () => optDialog.showModal());
+  $('optClose').addEventListener('click', () => optDialog.close());
+  optDialog.addEventListener('click', (e) => {
+    if (e.target === optDialog) optDialog.close();
+  });
+  $('guideBtn').addEventListener('click', () => openSheet(!$('sideCol').classList.contains('is-open')));
+  $('sheetClose').addEventListener('click', () => openSheet(false));
+
   const dialog = $('libraryDialog');
   $('libraryBtn').addEventListener('click', () => dialog.showModal());
   $('libClose').addEventListener('click', () => dialog.close());
@@ -859,11 +909,12 @@ function init() {
   });
 
   let resizeTimer = null;
-  let lastWidth = 0;
+  let lastSize = [0, 0];
   new ResizeObserver(() => {
-    const w = $('score').clientWidth;
-    if (!w || Math.abs(w - lastWidth) < 8) return;
-    lastWidth = w;
+    const w = $('stage').clientWidth;
+    const h = $('stage').clientHeight;
+    if (!w || (Math.abs(w - lastSize[0]) < 6 && Math.abs(h - lastSize[1]) < 6)) return;
+    lastSize = [w, h];
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       if (!state.run) drawScore();

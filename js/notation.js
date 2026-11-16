@@ -42,7 +42,17 @@ function planSystems(measures, perLine) {
   return systems;
 }
 
-export function renderScore(container, score, { tempo = score.tempo, maxZoom = 1.25 } = {}) {
+const SYSTEM_HEIGHT = 204; // logical units from one grand staff to the next
+const TOP = 26;
+const MARGIN = 14;
+
+// Draws `score` to fit a box of availWidth x availHeight CSS pixels.
+//
+// The layout that gives the largest notes while showing the whole piece is chosen (bars per
+// line and zoom together). If even that would be too small to read comfortably, the piece is
+// drawn at a readable size instead and `fits` is false - the caller lets it scroll inside
+// its own pane and follows the music with `systemTop`.
+export function renderScore(container, score, { tempo = score.tempo, availWidth = 800, availHeight = 0, maxZoom = 1.3, minZoom = 0.62 } = {}) {
   const VF = window.Vex && window.Vex.Flow;
   container.innerHTML = '';
   if (!VF) {
@@ -51,50 +61,61 @@ export function renderScore(container, score, { tempo = score.tempo, maxZoom = 1
   }
   const key = keyInfo(score.key);
   const meter = meterInfo(score.time);
-  const cssWidth = Math.max(280, container.clientWidth || 800);
-  const zoom = cssWidth >= 900 ? maxZoom : cssWidth >= 640 ? 1.08 : cssWidth >= 420 ? 0.92 : 0.8;
-  const W = cssWidth / zoom;
-  const margin = 14;
+  const cssWidth = Math.max(240, availWidth);
+  const margin = MARGIN;
   const leadBase = 46 + Math.abs(key.fifths) * 11 + (key.fifths ? 8 : 0);
   const timeWidth = 34;
   const measures = score.measures;
   const mins = measures.map(minMeasureWidth);
+  const systemHeight = SYSTEM_HEIGHT;
+  const top = TOP;
 
-  // choose the largest number of bars per line that fits everywhere
+  // candidate layouts: line lengths that divide the piece evenly, so phrases line up
   const fullBars = measures.filter((m) => !m.pickup).length;
-  // prefer line lengths that divide the piece evenly, so phrases line up down the page
-  const options = [4, 3, 2, 1].filter((n) => n === 1 || fullBars % n === 0);
-  let systems = null;
-  for (const perLine of options) {
+  const candidates = [8, 6, 5, 4, 3, 2, 1].filter((n) => n === 1 || (n <= fullBars && fullBars % n === 0)).map((perLine) => {
     const plan = planSystems(measures, perLine);
-    const fits = plan.every((sys, s) => sys.reduce((sum, m) => sum + mins[m], 0) + leadBase + (s === 0 ? timeWidth : 0) + 2 * margin <= W);
-    if (fits || perLine === 1) {
-      systems = plan;
-      break;
-    }
+    const need = Math.max(...plan.map((sys, i) => sys.reduce((sum, m) => sum + mins[m], 0) + leadBase + (i === 0 ? timeWidth : 0) + 2 * margin));
+    const loose = Math.max(...plan.map((sys, i) => sys.reduce((sum, m) => sum + mins[m], 0) * 1.9 + leadBase + (i === 0 ? timeWidth : 0) + 2 * margin));
+    const h = top + plan.length * systemHeight + 6;
+    const zW = Math.min(maxZoom, cssWidth / need);
+    const zH = availHeight > 0 ? availHeight / h : Infinity;
+    return { perLine, plan, need, loose, h, zW, zFit: Math.min(zW, zH) };
+  });
+  let pick = candidates.reduce((a, b) => (b.zFit > a.zFit + 1e-6 ? b : a));
+  let zoom = pick.zFit;
+  let fits = true;
+  if (zoom < minZoom) {
+    // too small to read: draw at a comfortable size and let the pane scroll
+    fits = false;
+    const readable = candidates.filter((c) => c.zW >= 0.78);
+    pick = readable.length ? readable[0] : candidates.reduce((a, b) => (b.zW > a.zW ? b : a));
+    zoom = Math.min(pick.zW, 0.92);
   }
+  const systems = pick.plan;
+  // logical width: as wide as the box allows, but never so wide that bars look stretched
+  const W = Math.max(pick.need, Math.min(cssWidth / zoom, pick.loose));
+  const height = pick.h;
 
-  const systemHeight = 214;
-  const top = 26;
-  const height = top + systems.length * systemHeight + 6;
   const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
   renderer.resize(W, height);
   const ctx = renderer.getContext();
   const svg = container.querySelector('svg');
   svg.setAttribute('viewBox', `0 0 ${W} ${height}`);
-  // VexFlow fixes pixel sizes on the element; let the drawing scale with its container instead
-  svg.setAttribute('width', '100%');
-  svg.removeAttribute('height');
-  svg.style.width = '100%';
-  svg.style.height = 'auto';
+  // VexFlow fixes pixel sizes on the element; size the drawing ourselves
+  const pxWidth = Math.floor(W * zoom);
+  const pxHeight = Math.floor(height * zoom);
+  svg.setAttribute('width', pxWidth);
+  svg.setAttribute('height', pxHeight);
+  svg.style.width = `${pxWidth}px`;
+  svg.style.height = `${pxHeight}px`;
   container.style.width = '';
   container.style.height = '';
-  svg.style.display = 'block';
   svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', `${score.title}, ${key.label}, ${score.time[0]}/${score.time[1]} time`);
+  svg.setAttribute('aria-label', `${score.title}, sheet music`);
 
   const noteRefs = measures.map(() => []); // [measure][event] -> { el, note, system }
   const boxes = []; // [measure] -> { x, y, w, h } of the bar on the grand staff
+  const systemOf = []; // [measure] -> system index
   const pendingTies = [];
   let barNumber = 1; // an upbeat bar is not counted
   const usual = Math.max(...systems.map((sys) => sys.filter((m) => !measures[m].pickup).length));
@@ -192,6 +213,7 @@ export function renderScore(container, score, { tempo = score.tempo, maxZoom = 1
         if (ev.tie) pendingTies.push([mi, ei]);
       });
 
+      systemOf[mi] = s;
       boxes[mi] = { x: first ? startX - 6 : x, y: y + 32, w: first ? x + width - startX + 6 : width, h: 144 };
       x += width;
       if (!measure.pickup) barNumber++;
@@ -232,6 +254,19 @@ export function renderScore(container, score, { tempo = score.tempo, maxZoom = 1
   return {
     svg,
     systems: systems.length,
+    perLine: pick.perLine,
+    zoom,
+    fits,
+    width: pxWidth,
+    height: pxHeight,
+    // CSS-pixel offset of the top of the system holding a bar (for scrolling a long piece)
+    systemTop(mi) {
+      const sys = systemOf[mi] === undefined ? 0 : systemOf[mi];
+      return Math.max(0, (sys === 0 ? 0 : top + sys * systemHeight - 6) * zoom);
+    },
+    systemIndex(mi) {
+      return systemOf[mi] === undefined ? 0 : systemOf[mi];
+    },
     // refs: [[measureIndex, eventIndex], ...] as stored on flattened notes
     setState(refs, cls) {
       for (const [mi, ei] of refs) {
@@ -276,7 +311,7 @@ export function renderScore(container, score, { tempo = score.tempo, maxZoom = 1
       }
       const t = document.createElementNS(SVG_NS, 'text');
       t.setAttribute('x', bx);
-      t.setAttribute('y', top + ref.system * systemHeight + 204);
+      t.setAttribute('y', top + ref.system * systemHeight + 197);
       t.setAttribute('text-anchor', 'middle');
       t.setAttribute('class', `pv-mark ${cls || ''}`);
       t.textContent = text;

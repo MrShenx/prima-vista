@@ -83,6 +83,16 @@ export class OnsetDetector {
   // Returns onsets found so far: [{ t (seconds), strength }]
   push(chunk, startSample) {
     if (this.origin === null) this.origin = startSample || 0;
+    // Dropped blocks: restart the analysis window at the new position so onset times stay
+    // true to the audio clock (the first frame afterwards has nothing valid to compare with).
+    if (startSample !== undefined && this.next !== undefined && Math.abs(startSample - this.next) > 64) {
+      this.origin = startSample;
+      this.consumed = 0;
+      this.fill = 0;
+      this.frameCount = 0;
+      this.hist = [];
+    }
+    if (startSample !== undefined) this.next = startSample + chunk.length;
     const onsets = [];
     for (let i = 0; i < chunk.length; i++) {
       this.buf[this.fill++] = chunk[i];

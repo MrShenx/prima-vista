@@ -198,6 +198,32 @@ suite('onset (rhythm) detection', () => {
     checkOnsets(detectOnsets(48000, events, { overlap: 0.5 }), events.map((e) => e.t), 0.03, 'pedalled');
   });
 
+  test('dropped audio blocks do not shift the timing of later onsets or pitches', () => {
+    const fs = 48000;
+    const events = Array.from({ length: 12 }, (_, i) => ({ t: i * 0.5, midi: 60 + (i % 5), dur: 0.45 }));
+    const { samples, lead } = render(fs, events);
+    const onset = new OnsetDetector(fs);
+    const pitch = new PitchStream(fs);
+    const found = [];
+    const frames = [];
+    // lose 0.2 s of audio twice (blocks never delivered), as a struggling device would
+    const lost = (i) => (i >= fs * 1.6 && i < fs * 1.8) || (i >= fs * 3.6 && i < fs * 3.8);
+    for (let i = 0; i < samples.length; i += 512) {
+      if (lost(i)) continue;
+      const part = samples.subarray(i, Math.min(samples.length, i + 512));
+      for (const o of onset.push(part, i)) found.push(o.t - lead);
+      for (const f of pitch.push(part, i)) frames.push(f);
+    }
+    for (const e of events) {
+      const inGap = lost((e.t + lead) * fs) || lost((e.t + lead) * fs - 2048);
+      if (inGap) continue;
+      const hit = found.find((t) => Math.abs(t - e.t) < 0.03);
+      assert(hit !== undefined, `onset at ${e.t}s not found near its true time (found ${found.map((t) => t.toFixed(2)).join(',')})`);
+      const mid = frames.filter((f) => f.t - lead > e.t + 0.15 && f.t - lead < e.t + 0.4 && isVoiced(f));
+      assert(mid.length > 3 && mid.every((f) => f.note === e.midi), `pitch after a gap is mis-timed at ${e.t}s`);
+    }
+  });
+
   test('silence and steady noise give no onsets', () => {
     const fs = 48000;
     equal(feed(new OnsetDetector(fs), new Float32Array(fs * 2)).length, 0, 'silence');

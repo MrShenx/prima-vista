@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Prima Vista — browser end-to-end checks</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 20px; color: #1b2230; background: #f6f3ee; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    #summary { font-weight: 600; margin: 8px 0 14px; }
+    #summary.pass { color: #23805a; } #summary.fail { color: #c0432f; }
+    li { padding: 3px 0; border-bottom: 1px solid #e5dfd4; list-style: none; }
+    li.fail { color: #c0432f; font-weight: 600; }
+    ul { padding: 0; }
+    iframe { border: 1px solid #d6cfc2; background: #fff; display: block; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Prima Vista — browser end-to-end checks</h1>
+  <p>Drives the real app in a frame: layout (nothing scrolls), then simulated performances through the live Web Audio capture path, then the unit suite.
+     Needs audio to be allowed without a click (Firefox: <code>media.autoplay.default = 0</code>). Add <code>?quick=1</code> to skip the unit suite.</p>
+  <p id="summary">Running…</p>
+  <ul id="rows"></ul>
+  <iframe id="app" width="1280" height="720" title="app under test"></iframe>
+
+  <script type="module">
+    const rows = document.getElementById('rows');
+    const summary = document.getElementById('summary');
+    const frame = document.getElementById('app');
+    const params = new URLSearchParams(location.search);
+    const results = [];
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    function record(name, ok, detail = '') {
+      results.push({ name, ok, detail });
+      const li = document.createElement('li');
+      li.className = ok ? 'ok' : 'fail';
+      li.textContent = `${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`;
+      rows.appendChild(li);
+    }
+
+    async function check(name, fn) {
+      try {
+        const detail = await fn();
+        record(name, true, detail || '');
+      } catch (e) {
+        record(name, false, e && e.message ? e.message : String(e));
+      }
+    }
+
+    function expect(cond, message) {
+      if (!cond) throw new Error(message);
+    }
+
+    async function load(query, width = 1280, height = 720) {
+      frame.width = width;
+      frame.height = height;
+      const loaded = new Promise((r) => frame.addEventListener('load', r, { once: true }));
+      frame.src = `../index.html?${query}`;
+      await loaded;
+      for (let i = 0; i < 200 && !(frame.contentWindow.__pv && frame.contentWindow.__pv.state.handle); i++) await sleep(50);
+      const win = frame.contentWindow;
+      expect(win.__pv && win.__pv.state.handle, 'app did not start (is the notation engine reachable?)');
+      await sleep(250);
+      return win;
+    }
+
+    function layoutFacts(win) {
+      const doc = win.document;
+      const rect = (id) => doc.getElementById(id).getBoundingClientRect();
+      const h = win.__pv.state.handle;
+      const pane = doc.getElementById('stageScroll');
+      const svg = doc.querySelector('#score svg').getBoundingClientRect();
+      return {
+        pageScrollY: doc.documentElement.scrollHeight - win.innerHeight,
+        pageScrollX: doc.documentElement.scrollWidth - win.innerWidth,
+        startBottom: Math.round(rect('startBtn').bottom),
+        startRight: Math.round(rect('startBtn').right),
+        vh: win.innerHeight,
+        vw: win.innerWidth,
+        fits: h.fits,
+        zoom: Number(h.zoom.toFixed(2)),
+        innerScroll: pane.scrollHeight - pane.clientHeight,
+        svgInside: svg.left >= pane.getBoundingClientRect().left - 1 && svg.right <= pane.getBoundingClientRect().right + 1,
+        notes: doc.querySelectorAll('#score .pv-note').length,
+      };
+    }
+
+    function assertOneScreen(f, label) {
+      expect(f.pageScrollY <= 0, `${label}: page scrolls vertically by ${f.pageScrollY}px`);
+      expect(f.pageScrollX <= 0, `${label}: page scrolls sideways by ${f.pageScrollX}px`);
+      expect(f.startBottom <= f.vh && f.startRight <= f.vw, `${label}: Start button is off screen (${f.startRight}, ${f.startBottom})`);
+      expect(f.svgInside, `${label}: score is wider than its pane`);
+      expect(f.notes > 0, `${label}: no notes drawn`);
+    }
+
+    async function attempt(win, sim, timeoutSec) {
+      const done = new Promise((resolve) => win.addEventListener('pv:result', (e) => resolve(e.detail), { once: true }));
+      win.__pv.state.sim = { silent: true, ...sim };
+      await win.__pv.start();
+      const out = await Promise.race([done, sleep(timeoutSec * 1000).then(() => null)]);
+      if (!out) throw new Error(`no result after ${timeoutSec}s (status: "${win.document.getElementById('status').textContent}", audio: ${win.__pv.engine.ctx ? win.__pv.engine.ctx.state : 'none'})`);
+      return out.result;
+    }
+
+    // ------------------------------------------------------------ layout
+    for (const [label, w, h] of [['laptop 1280×720', 1280, 720], ['desktop 1440×900', 1440, 900], ['tablet 1024×768', 1024, 768], ['tablet portrait 768×1024', 768, 1024], ['phone 390×800', 390, 800]]) {
+      await check(`one screen, no scrolling — ${label}`, async () => {
+        const seen = [];
+        for (const [level, seed] of [[0, 1], [1, 7], [3, 5], [5, 6]]) {
+          const win = await load(`level=${level}&seed=${seed}`, w, h);
+          const f = layoutFacts(win);
+          assertOneScreen(f, `level ${level}`);
+          if (w >= 1024) expect(f.fits && f.innerScroll <= 1, `level ${level}: score does not fit the pane (zoom ${f.zoom})`);
+          seen.push(f.zoom);
+        }
+        return `zoom ${seen.join(', ')}`;
+      });
+    }
+
+    await check('long Grade 8 piece: page still does not scroll', async () => {
+      const win = await load('level=8&seed=11', 1280, 720);
+      const f = layoutFacts(win);
+      assertOneScreen(f, 'grade 8');
+      return f.fits ? `fits at zoom ${f.zoom}` : `scrolls inside the score pane only (${f.innerScroll}px), zoom ${f.zoom}`;
+    });
+
+    await check('scan answers are hidden until asked; key and time are not named; removed texts are gone', async () => {
+      const win = await load('level=2&seed=3&mode=pitch', 1280, 720);
+      const doc = win.document;
+      const answers = [...doc.querySelectorAll('#scanList .a')];
+      expect(answers.length === 5, 'five scan questions expected');
+      expect(answers.every((a) => a.hidden && a.getBoundingClientRect().height === 0), 'an answer is visible');
+      const visible = doc.getElementById('view-practice').innerText + doc.querySelector('.topbar').innerText;
+      expect(!/A minor|\b4\/4\b|raised 7th/.test(visible), 'the key or time signature is shown on the page');
+      expect(doc.getElementById('status').textContent === '', 'status text is not empty');
+      expect(!/Press Start/.test(doc.body.innerText), '"Press Start…" text still present');
+      expect(!/generated in your browser/.test(doc.body.innerText), 'footer text still present');
+      doc.querySelector('#scanList .reveal').click();
+      expect(!answers[0].hidden && /A minor/.test(answers[0].textContent), 'Check does not reveal the answer');
+      return 'ok';
+    });
+
+    // ------------------------------------------------------------ audio round trips
+    await check('Perform: accurate playing scores 100% / 100%', async () => {
+      const win = await load('level=1&seed=7&sim=1&mode=perform');
+      const r = await attempt(win, {}, 60);
+      expect(r.pitchScore === 1 && r.rhythmScore === 1, `pitch ${r.pitchScore}, rhythm ${r.rhythmScore}, ${JSON.stringify(r.counts)}`);
+      const f = layoutFacts(win);
+      assertOneScreen(f, 'after result');
+      const panel = win.document.getElementById('resultPanel').getBoundingClientRect();
+      expect(panel.height > 0 && panel.top >= 0 && panel.top < win.innerHeight, 'result panel is not in view');
+      return `${r.counts.pitchCorrect} notes, sample rate ${win.__pv.engine.sampleRate}`;
+    });
+
+    await check('Perform: two wrong notes and one late note are pinpointed', async () => {
+      const win = await load('level=3&seed=5&sim=1&mode=perform');
+      const gen = await import('../js/generator.js');
+      const notes = gen.flattenScore(win.__pv.state.score).notes;
+      const r = await attempt(win, { wrong: { 3: notes[3].midi + 2, 9: notes[9].midi - 1 }, shift: { 6: 0.2 } }, 90);
+      const wrong = r.notes.filter((n) => n.pitch !== 'correct').map((n) => n.index).join(',');
+      const off = r.notes.filter((n) => n.rhythm !== 'ok').map((n) => `${n.index}:${n.rhythm}`).join(',');
+      expect(wrong === '3,9', `wrong-pitch notes: ${wrong}`);
+      expect(off === '6:late', `off-time notes: ${off}`);
+      return `flagged 3, 9 (pitch) and 6 (late)`;
+    });
+
+    await check('Rhythm: an early note and a missed note are pinpointed', async () => {
+      const win = await load('level=4&seed=4&sim=1&mode=rhythm');
+      // 0.19 s early: clearly early, but nearer to its own place than to the previous note
+      const r = await attempt(win, { shift: { 10: -0.19 }, skip: [14] }, 90);
+      const off = r.notes.filter((n) => n.status !== 'ok').map((n) => `${n.index}:${n.status}`).join(',');
+      expect(off === '10:early,14:missed', `off-time notes: ${off}`);
+      return off;
+    });
+
+    await check('Pitch: every note is followed first time', async () => {
+      const win = await load('level=2&seed=3&sim=1&mode=pitch');
+      const r = await attempt(win, {}, 60);
+      expect(r.correct === r.total, `${r.correct}/${r.total} ${JSON.stringify(r.notes.filter((n) => n.status !== 'correct'))}`);
+      return `${r.correct}/${r.total}`;
+    });
+
+    await check('long piece scrolls its own pane to follow the music', async () => {
+      const win = await load('level=8&seed=11&sim=1&mode=rhythm', 1280, 720);
+      if (win.__pv.state.handle.fits) return 'fits on screen, nothing to follow';
+      win.__pv.state.sim = { silent: true };
+      await win.__pv.start();
+      const pane = win.document.getElementById('stageScroll');
+      let moved = 0;
+      for (let i = 0; i < 80 && moved === 0; i++) {
+        await sleep(500);
+        moved = pane.scrollTop;
+      }
+      const pageMoved = win.document.documentElement.scrollTop;
+      await win.__pv.start(); // stop
+      expect(moved > 0, 'score pane did not follow');
+      expect(pageMoved === 0, 'the page itself scrolled');
+      return `pane scrolled to ${Math.round(moved)}px`;
+    });
+
+    // ------------------------------------------------------------ unit suite
+    if (!params.has('quick')) {
+      await check('unit suite (generator, pitch, rhythm, round trips)', async () => {
+        const { run } = await import('./harness.js');
+        await import('./score.test.js');
+        await import('./audio.test.js');
+        const r = await run(() => {});
+        expect(r.failed === 0, `${r.failed} failed: ${r.failures.slice(0, 3).join(' | ')}`);
+        return `${r.passed} passed`;
+      });
+    }
+
+    const failed = results.filter((r) => !r.ok).length;
+    summary.textContent = `${results.length - failed} passed, ${failed} failed — ${navigator.userAgent}`;
+    summary.className = failed ? 'fail' : 'pass';
+    window.__e2e = { failed, results, userAgent: navigator.userAgent };
+    try {
+      await fetch('/__report', { method: 'POST', body: JSON.stringify(window.__e2e) });
+    } catch (e) {
+      /* no collector running - results stay on the page */
+    }
+  </script>
+</body>
+</html>

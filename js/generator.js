@@ -554,8 +554,8 @@ function buildScore(level, seed, attempt) {
     source: 'generated',
     seed,
     levelId,
-    title: `Study in ${key.label.replace(/^./, (c) => c.toUpperCase())}`,
-    subtitle: `No. ${1000 + (seed % 9000)}`,
+    title: `Study No. ${1000 + (seed % 9000)}`, // the key is for the reader to work out
+    subtitle: '',
     key: keyName,
     time: form.time,
     tempo: chooseTempo(r, level, meter),

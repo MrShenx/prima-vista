@@ -50,10 +50,11 @@ Then open <http://localhost:8770>. Microphone access needs `https://` or `localh
 
 ## Tests
 
-69 tests cover the theory helpers, the generator's rules at every level (400 pieces per
-level), the library, pitch detection on every piano note C2–C7, onset detection, rhythm
-scoring, and full round trips (score → synthesised piano audio → detectors → assessment)
-including deliberate wrong notes, late notes, skipped notes, tempo changes and legato.
+**Unit suite** — 71 tests cover the theory helpers, the generator's rules at every level
+(400 pieces per level), the library, pitch detection on every piano note C2–C7, onset
+detection, rhythm scoring, and full round trips (score → synthesised piano audio → detectors
+→ assessment) including deliberate wrong notes, late notes, skipped notes, tempo changes,
+legato and dropped audio blocks.
 
 - In a browser: open `/tests/`.
 - On macOS, from a terminal (no Node needed):
@@ -61,6 +62,19 @@ including deliberate wrong notes, late notes, skipped notes, tempo changes and l
 ```bash
 /System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc -m tests/cli.js
 ```
+
+**Browser end-to-end checks** — `/tests/e2e.html` drives the real app in a frame: it checks
+that the Practice view fits one screen with nothing scrolling at five screen sizes, that the
+scan answers stay hidden, and it plays simulated performances through the live Web Audio
+capture path in all three steps. It has been run in Firefox and Chromium. To run it headless
+(for example in Firefox) and collect the result:
+
+```bash
+python3 tests/report_server.py 8771 /tmp/e2e-report.json
+```
+
+then open `http://localhost:8771/tests/e2e.html` in a browser profile that allows audio
+without a click (Firefox: `media.autoplay.default = 0`).
 
 Add `?sim=1` to the app URL to replace the microphone with a synthesised performance routed
 through the same audio-capture path — useful for checking a deployment end to end.
@@ -80,7 +94,7 @@ through the same audio-capture path — useful for checking a deployment end to 
 | `js/assess.js` | Turns detector output into feedback |
 | `js/audio.js`, `js/capture-worklet.js` | Microphone capture, metronome, playback |
 | `js/app.js`, `js/storage.js` | Interface and saved progress |
-| `tests/` | Test suite and piano-tone synthesiser |
+| `tests/` | Unit suite, browser end-to-end checks and piano-tone synthesiser |
 
 ## Deploying
 

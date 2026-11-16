@@ -103,6 +103,16 @@ export class PitchStream {
   // Returns an array of frames { t, freq, midi, note, cents, clarity, rms, level }.
   push(chunk, startSample) {
     if (this.origin === null) this.origin = startSample || 0;
+    // If blocks were dropped (an audio glitch, a busy device) restart the window at the new
+    // position so that frame times stay true to the audio clock.
+    if (startSample !== undefined && this.next !== undefined && Math.abs(startSample - this.next) > 64) {
+      this.origin = startSample;
+      this.consumed = 0;
+      this.fill = 0;
+      this.acc = 0;
+      this.accN = 0;
+    }
+    if (startSample !== undefined) this.next = startSample + chunk.length;
     const frames = [];
     const D = this.decim;
     for (let i = 0; i < chunk.length; i++) {

@@ -34,7 +34,7 @@
         <button class="tab" data-view="method">Method</button>
       </nav>
       <button id="micBtn" class="mic-chip" type="button" aria-live="polite">
-        <span class="mic-dot" aria-hidden="true"></span><span id="micLabel">Enable microphone</span>
+        <span class="mic-dot" aria-hidden="true"></span><svg class="mic-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="2.5" width="6" height="9.5" rx="3" fill="currentColor"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg><span id="micLabel">Enable microphone</span>
       </button>
     </div>
   </header>
@@ -42,104 +42,88 @@
   <main id="main">
     <!-- ============================================================ PRACTICE -->
     <section id="view-practice" class="view">
-      <div class="level-bar">
-        <div class="level-rail" id="levelRail" role="tablist" aria-label="Level"></div>
-        <p class="level-note" id="levelNote"></p>
-      </div>
+      <div class="level-rail" id="levelRail" role="tablist" aria-label="Level"></div>
 
       <div class="practice-grid">
-        <div class="main-col">
-          <article class="card score-card" aria-labelledby="pieceTitle">
-            <header class="score-head">
-              <div class="score-title">
-                <h1 id="pieceTitle">Loading…</h1>
-                <p id="pieceMeta"></p>
-              </div>
-              <div class="score-actions">
-                <button id="libraryBtn" class="btn ghost" type="button">Library</button>
-                <button id="newBtn" class="btn" type="button">
-                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-                  New piece
-                </button>
-              </div>
-            </header>
+        <article class="card score-card" aria-labelledby="pieceTitle">
+          <header class="score-head">
+            <div class="score-title">
+              <h1 id="pieceTitle">Loading…</h1>
+              <p id="pieceMeta"></p>
+            </div>
+            <div class="score-actions">
+              <button id="guideBtn" class="btn ghost small guide-btn" type="button">Guide</button>
+              <button id="optionsBtn" class="btn ghost small" type="button">Options</button>
+              <button id="libraryBtn" class="btn ghost small" type="button">Library</button>
+              <button id="newBtn" class="btn small" type="button">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                New piece
+              </button>
+            </div>
+          </header>
 
-            <div id="stage" class="stage">
+          <div id="stage" class="stage">
+            <div id="stageScroll" class="stage-scroll">
               <div id="score" class="score-surface"></div>
-              <div id="overlay" class="overlay" hidden>
-                <div class="overlay-card">
-                  <p class="overlay-kicker" id="overlayKicker"></p>
-                  <p class="overlay-big" id="overlayBig"></p>
-                  <p class="overlay-sub" id="overlaySub"></p>
-                </div>
-              </div>
             </div>
-
-            <div class="steps" role="tablist" aria-label="Practice step">
-              <button class="step" role="tab" data-mode="rhythm"><span class="step-n">1</span><span class="step-t"><strong>Rhythm</strong><small>Tap, clap or play the rhythm</small></span></button>
-              <button class="step" role="tab" data-mode="pitch"><span class="step-n">2</span><span class="step-t"><strong>Pitch</strong><small>Find the notes, no beat</small></span></button>
-              <button class="step" role="tab" data-mode="perform"><span class="step-n">3</span><span class="step-t"><strong>Perform</strong><small>Both together, in time</small></span></button>
+            <div id="overlay" class="overlay" hidden>
+              <span class="overlay-kicker" id="overlayKicker"></span>
+              <span class="overlay-big" id="overlayBig"></span>
             </div>
-
-            <footer class="transport">
-              <div class="tempo" id="tempoBox">
-                <button id="tempoDown" class="icon-btn" type="button" aria-label="Slower">−</button>
-                <div class="tempo-read"><span id="tempoGlyph">♩</span> = <strong id="tempoVal">66</strong></div>
-                <button id="tempoUp" class="icon-btn" type="button" aria-label="Faster">+</button>
-              </div>
-              <div class="live" id="live" aria-live="off">
-                <div class="beats" id="beats" aria-hidden="true"></div>
-                <div class="heard" id="heardBox"><span class="heard-label">Heard</span><strong id="heardNote">—</strong></div>
-                <div class="meter" aria-hidden="true"><span id="meterFill"></span></div>
-              </div>
-              <div class="transport-actions">
-                <button id="tapBtn" class="btn ghost" type="button" hidden>Tap</button>
-                <button id="listenBtn" class="btn ghost" type="button">Listen</button>
-                <button id="startBtn" class="btn primary big" type="button">Start</button>
-              </div>
-            </footer>
             <p class="status" id="status" role="status"></p>
-          </article>
+          </div>
 
-          <section id="resultPanel" class="card result" hidden aria-labelledby="resultTitle">
-            <header class="result-head">
-              <h2 id="resultTitle">Result</h2>
-              <div class="result-actions">
-                <button id="againBtn" class="btn ghost" type="button">Try again</button>
-                <button id="nextBtn" class="btn primary" type="button">Next piece</button>
-              </div>
-            </header>
-            <div class="result-body">
-              <div class="rings" id="rings"></div>
-              <div class="result-text">
-                <ul class="stats" id="stats"></ul>
-                <ul class="tips" id="tips"></ul>
-                <ul class="slips" id="slips"></ul>
-                <p class="legend"><span class="key ok"></span>Correct <span class="key warn"></span>Nearly <span class="key bad"></span>Wrong or missed</p>
-              </div>
+          <footer class="controls">
+            <div class="steps" role="tablist" aria-label="Practice step">
+              <button class="step" role="tab" data-mode="rhythm" title="Tap, clap or play the rhythm"><span class="step-n">1</span>Rhythm</button>
+              <button class="step" role="tab" data-mode="pitch" title="Find the notes, no beat"><span class="step-n">2</span>Pitch</button>
+              <button class="step" role="tab" data-mode="perform" title="Both together, in time"><span class="step-n">3</span>Perform</button>
             </div>
-            <div class="advance" id="advance" hidden></div>
-          </section>
-        </div>
+            <div class="tempo" id="tempoBox">
+              <button id="tempoDown" class="icon-btn" type="button" aria-label="Slower">−</button>
+              <div class="tempo-read"><span id="tempoGlyph"></span> = <strong id="tempoVal">66</strong></div>
+              <button id="tempoUp" class="icon-btn" type="button" aria-label="Faster">+</button>
+            </div>
+            <div class="live" id="live" aria-live="off">
+              <div class="beats" id="beats" aria-hidden="true"></div>
+              <div class="heard" id="heardBox"><span class="heard-label">Heard</span><strong id="heardNote">—</strong></div>
+              <div class="meter" aria-hidden="true"><span id="meterFill"></span></div>
+            </div>
+            <div class="transport-actions">
+              <button id="tapBtn" class="btn ghost" type="button" hidden>Tap</button>
+              <button id="listenBtn" class="btn ghost" type="button">Listen</button>
+              <button id="startBtn" class="btn primary big" type="button">Start</button>
+            </div>
+          </footer>
+        </article>
 
-        <aside class="side-col">
+        <aside class="side-col" id="sideCol" aria-label="Guide and results">
+          <button class="icon-btn sheet-close" id="sheetClose" type="button" aria-label="Close">×</button>
+
+          <section id="resultPanel" class="card side result" hidden aria-labelledby="resultTitle">
+            <h2 id="resultTitle">Result</h2>
+            <div class="rings" id="rings"></div>
+            <ul class="stats" id="stats"></ul>
+            <ul class="tips" id="tips"></ul>
+            <ul class="slips" id="slips"></ul>
+            <p class="legend"><span class="key ok"></span>Correct <span class="key warn"></span>Nearly <span class="key bad"></span>Wrong or missed</p>
+            <div class="advance" id="advance" hidden></div>
+            <div class="result-actions">
+              <button id="againBtn" class="btn ghost" type="button">Try again</button>
+              <button id="nextBtn" class="btn primary" type="button">Next piece</button>
+            </div>
+          </section>
+
           <section class="card side" id="howCard">
             <h2 id="howTitle">How this step works</h2>
             <p id="howText"></p>
+            <p class="level-note" id="levelNote"></p>
           </section>
 
           <section class="card side">
             <h2>Scan before you play</h2>
-            <p class="side-lead">Thirty seconds of looking saves most mistakes.</p>
+            <p class="side-lead">Answer each question from the score, then check.</p>
             <ol class="scan" id="scanList"></ol>
-          </section>
-
-          <section class="card side">
-            <h2>Options</h2>
-            <label class="opt"><input type="checkbox" id="optPrep"><span><strong>Exam-style preview</strong><small>30 seconds to look before the count-in</small></span></label>
-            <label class="opt"><input type="checkbox" id="optClick"><span><strong>Click while playing</strong><small>Use headphones, or the mic will hear the click</small></span></label>
-            <label class="opt"><input type="checkbox" id="optAhead"><span><strong>Look-ahead trainer</strong><small>The bar you are playing fades, so your eyes move on</small></span></label>
-            <label class="opt"><input type="checkbox" id="optTap"><span><strong>Tap the rhythm instead of using the mic</strong><small>Space bar or the Tap button (Rhythm step only)</small></span></label>
           </section>
         </aside>
       </div>
@@ -244,9 +228,6 @@
     </section>
   </main>
 
-  <footer class="site-foot">
-    <p>Prima Vista · pieces are generated in your browser; library tunes are in the public domain · audio is analysed on your device and never uploaded.</p>
-  </footer>
 
   <dialog id="libraryDialog" class="dialog" aria-labelledby="libTitle">
     <header class="dialog-head">
@@ -255,6 +236,19 @@
     </header>
     <p class="dialog-lead">Existing public-domain melodies, graded. Familiar tunes are best for the Rhythm and Pitch steps; for true sight-reading, use <em>New piece</em>.</p>
     <ul class="lib-list" id="libList"></ul>
+  </dialog>
+
+  <dialog id="optionsDialog" class="dialog" aria-labelledby="optTitle">
+    <header class="dialog-head">
+      <h2 id="optTitle">Options</h2>
+      <button class="icon-btn" id="optClose" type="button" aria-label="Close">×</button>
+    </header>
+    <div class="opt-list">
+      <label class="opt"><input type="checkbox" id="optPrep"><span><strong>Exam-style preview</strong><small>30 seconds to look before the count-in</small></span></label>
+      <label class="opt"><input type="checkbox" id="optClick"><span><strong>Click while playing</strong><small>Use headphones, or the mic will hear the click</small></span></label>
+      <label class="opt"><input type="checkbox" id="optAhead"><span><strong>Look-ahead trainer</strong><small>The bar you are playing fades, so your eyes move on</small></span></label>
+      <label class="opt"><input type="checkbox" id="optTap"><span><strong>Tap the rhythm instead of using the mic</strong><small>Space bar or the Tap button (Rhythm step only)</small></span></label>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="alert" hidden></div>
