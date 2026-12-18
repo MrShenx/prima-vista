@@ -16,6 +16,8 @@ export class AudioEngine {
     this.micSource = null;
     this.simBus = null;
     this.micOn = false;
+    this.micId = ''; // chosen input device ('' = the system default)
+    this.onMicLost = null; // called when the browser or the system takes the microphone away
     this.listeners = new Set();
     this.voices = new Set();
   }
@@ -28,17 +30,56 @@ export class AudioEngine {
     return this.ctx ? this.ctx.currentTime : 0;
   }
 
-  async ensure() {
+  async ensure(sampleRate) {
     if (!this.ctx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) throw new Error('This browser does not support Web Audio.');
-      this.ctx = new Ctx({ latencyHint: 'interactive' });
+      const opts = { latencyHint: 'interactive' };
+      if (sampleRate) opts.sampleRate = sampleRate;
+      this.ctx = new Ctx(opts);
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.9;
       this.master.connect(this.ctx.destination);
     }
-    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    // Firefox and Safari start a context 'suspended' until a click; Safari also reports
+    // 'interrupted' after a phone call or a change of output device
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+      try {
+        await this.ctx.resume();
+      } catch (e) {
+        /* resumed by the next click */
+      }
+    }
     return this.ctx;
+  }
+
+  // Starts again with a fresh context (at a given sample rate), keeping the listeners.
+  async rebuild(sampleRate) {
+    this.stopAll();
+    const old = this.ctx;
+    this.ctx = null;
+    this.capture = null;
+    this.simBus = null;
+    if (old) {
+      try {
+        await old.close();
+      } catch (e) {
+        /* already closed */
+      }
+    }
+    await this.ensure(sampleRate);
+  }
+
+  // The audio inputs the page may use. Their names are only given once the microphone has
+  // been allowed.
+  async inputs() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      return all.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+    } catch (e) {
+      return [];
+    }
   }
 
   // Creates the node that hands audio blocks to the page (AudioWorklet, with a
@@ -76,18 +117,54 @@ export class AudioEngine {
 
   async enableMic() {
     if (this.micOn) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Microphone access is not available in this browser (the page must be served over https).');
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const err = new Error('The microphone can only be used on a secure page (https:// or localhost).');
+      err.name = 'InsecureContext';
+      throw err;
     }
-    // Speech processing would distort a piano, so ask for the raw signal.
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
-    });
+    // the context first, while the click that asked for the microphone still counts
+    await this.ensure();
+    // Speech processing would distort a piano, so ask for the raw signal. (Firefox honours
+    // these too; with them on it gates quiet notes and pumps the level of held ones.)
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 1 } };
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: this.micId ? { ...audio, deviceId: { exact: this.micId } } : audio });
+    } catch (e) {
+      // the chosen input has been unplugged: fall back to the default one
+      if (!this.micId || (e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError')) throw e;
+      this.micId = '';
+      stream = await navigator.mediaDevices.getUserMedia({ audio });
+    }
     await this.ensureCapture();
+    let source;
+    try {
+      source = this.ctx.createMediaStreamSource(stream);
+    } catch (e) {
+      // Firefox cannot connect a microphone running at another sample rate from the
+      // context's (a USB or Bluetooth input at 44.1 kHz with 48 kHz speakers): start the
+      // context again at the microphone's rate.
+      const track = stream.getAudioTracks()[0];
+      const settings = track && track.getSettings ? track.getSettings() : {};
+      const rate = settings.sampleRate || (this.ctx.sampleRate === 48000 ? 44100 : 48000);
+      await this.rebuild(rate);
+      await this.ensureCapture();
+      source = this.ctx.createMediaStreamSource(stream);
+    }
     this.micStream = stream;
-    this.micSource = this.ctx.createMediaStreamSource(stream);
+    this.micSource = source;
     this.micSource.connect(this.capture);
     this.micOn = true;
+    const track = stream.getAudioTracks()[0];
+    if (track) {
+      this.micLabel = track.label || '';
+      // the user stopped sharing from the browser's own controls, or the device went away
+      track.addEventListener('ended', () => {
+        if (this.micStream !== stream) return;
+        this.disableMic();
+        if (this.onMicLost) this.onMicLost();
+      });
+    }
   }
 
   disableMic() {

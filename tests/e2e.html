@@ -126,20 +126,37 @@
       return f.fits ? `fits at zoom ${f.zoom}` : `scrolls inside the score pane only (${f.innerScroll}px), zoom ${f.zoom}`;
     });
 
-    await check('scan answers are hidden until asked; key and time are not named; removed texts are gone', async () => {
+    await check('practice view is the score alone: no Method page, no hints column; key and time are not named', async () => {
       const win = await load('level=2&seed=3&mode=pitch', 1280, 720);
       const doc = win.document;
-      const answers = [...doc.querySelectorAll('#scanList .a')];
-      expect(answers.length === 5, 'five scan questions expected');
-      expect(answers.every((a) => a.hidden && a.getBoundingClientRect().height === 0), 'an answer is visible');
+      expect(!doc.getElementById('view-method') && !doc.querySelector('[data-view="method"]'), 'the Method page is still there');
+      expect(!doc.getElementById('scanList') && !doc.getElementById('sideCol'), 'the hints column is still there');
+      const card = doc.querySelector('.score-card').getBoundingClientRect();
+      expect(card.width >= win.innerWidth - 60, `the score card does not span the page (${Math.round(card.width)}px)`);
       const visible = doc.getElementById('view-practice').innerText + doc.querySelector('.topbar').innerText;
       expect(!/A minor|\b4\/4\b|raised 7th/.test(visible), 'the key or time signature is shown on the page');
       expect(doc.getElementById('status').textContent === '', 'status text is not empty');
       expect(!/Press Start/.test(doc.body.innerText), '"Press Start…" text still present');
-      expect(!/generated in your browser/.test(doc.body.innerText), 'footer text still present');
-      doc.querySelector('#scanList .reveal').click();
-      expect(!answers[0].hidden && /A minor/.test(answers[0].textContent), 'Check does not reveal the answer');
       return 'ok';
+    });
+
+    await check('microphone: opens through getUserMedia and delivers audio blocks', async () => {
+      const win = await load('level=1&seed=7', 1280, 720);
+      const engine = win.__pv.engine;
+      try {
+        await Promise.race([engine.enableMic(), sleep(8000).then(() => { throw new Error('timeout'); })]);
+      } catch (e) {
+        if (e.name === 'NotAllowedError' || e.message === 'timeout') return `skipped (${e.name === 'NotAllowedError' ? 'permission not granted in this profile' : 'no answer to the permission prompt'})`;
+        throw e;
+      }
+      let blocks = 0;
+      const off = engine.onAudio(() => blocks++);
+      await sleep(1000);
+      off();
+      const rate = engine.sampleRate;
+      engine.disableMic();
+      expect(blocks > 20, `only ${blocks} audio blocks in one second`);
+      return `${blocks} blocks/s at ${rate} Hz from "${engine.micLabel || 'microphone'}"`;
     });
 
     // ------------------------------------------------------------ audio round trips

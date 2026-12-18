@@ -1,7 +1,7 @@
 // Prima Vista - application controller.
 
 import { LEVELS, levelById } from './levels.js';
-import { generateScore, flattenScore } from './generator.js';
+import { generateScore } from './generator.js';
 import { LIBRARY, BOOK, ALL_PIECES } from './library.js';
 import { keyInfo, meterInfo, midiName, pitchLabel, LETTERS } from './theory.js';
 import { renderScore } from './notation.js';
@@ -31,11 +31,7 @@ const state = {
   listening: false,
 };
 
-const HOW = {
-  rhythm: ['Step 1 · Rhythm', 'After the count-in, <strong>tap, clap or play the rhythm</strong> — any notes will do. Only your timing is judged, against your own steady pulse, so keep going whatever happens.'],
-  pitch: ['Step 2 · Pitch', 'No beat this time. <strong>Play each note in order</strong>; the highlighted note waits for you. A note found first time turns green. Take as long as you need.'],
-  perform: ['Step 3 · Perform', 'After the count-in, <strong>play the piece once through, in time</strong>. Pitch and rhythm are both judged. Do not stop to correct — that is the exam habit to build.'],
-};
+const MODES = ['rhythm', 'pitch', 'perform'];
 
 // ------------------------------------------------------------------ helpers
 
@@ -77,108 +73,6 @@ function preferFlats() {
 
 // ------------------------------------------------------------------ piece + score
 
-function describeSignature(key) {
-  if (key.fifths === 0) return 'no sharps or flats';
-  const sharps = ['F♯', 'C♯', 'G♯', 'D♯', 'A♯', 'E♯'];
-  const flats = ['B♭', 'E♭', 'A♭', 'D♭', 'G♭', 'C♭'];
-  return (key.fifths > 0 ? sharps.slice(0, key.fifths) : flats.slice(0, -key.fifths)).join(' ');
-}
-
-const COUNTING = {
-  '2/4': 'count 1 2', '3/4': 'count 1 2 3', '4/4': 'count 1 2 3 4', '5/4': 'count 1 2 3 · 1 2',
-  '2/2': 'cut time: two minim beats, 1 and 2 and', '3/2': 'three minim beats: 1 and 2 and 3 and', '3/8': 'one beat in a bar: 1-and-a', '6/8': 'two beats: 1-and-a 2-and-a', '9/8': 'three beats: 1-and-a 2-and-a 3-and-a',
-  '12/8': 'four beats of three quavers', '5/8': 'quavers grouped 3 + 2', '7/8': 'quavers grouped 2 + 2 + 3',
-};
-
-// both hands sounding together (a mid-bar change of hands is still one line)
-const DYNAMIC_WORDS = { pp: 'very soft', p: 'soft', mp: 'moderately soft', mf: 'moderately loud', f: 'loud', ff: 'very loud' };
-
-// The scan checklist asks questions; each answer stays hidden until the student asks for it.
-function buildScan(score) {
-  const key = keyInfo(score.key);
-  const meter = meterInfo(score.time);
-  const { notes: all } = flattenScore(score);
-  const notes = all.filter((n) => n.melodic);
-  const events = score.measures.flatMap((m) => m.events);
-  const accEvents = score.measures.flatMap((m) => (m.acc ? m.acc.events : []));
-  const items = [];
-  items.push(['What key is it in? Which notes does the key signature change?', `<strong>${key.label}</strong> — ${describeSignature(key)}${key.mode === 'minor' ? '; expect a raised 7th' : ''}.`]);
-  items.push(['What is the time signature? How will you count it?', `<strong>${meter.key}</strong> — ${COUNTING[meter.key]}${score.pickupTicks ? '. It starts on an upbeat' : ''}.`]);
-
-  const hands = [];
-  const sounding = [];
-  for (const m of score.measures) {
-    for (const e of m.events) if (!e.rest) sounding.push({ hand: m.hand, midi: e.midi, pitch: e.pitch });
-    for (const e of m.acc ? m.acc.events : []) if (!e.rest) e.chord.forEach((p, i) => sounding.push({ hand: m.acc.hand, midi: e.midis[i], pitch: p }));
-  }
-  for (const hand of ['R', 'L']) {
-    const mine = sounding.filter((n) => n.hand === hand);
-    if (!mine.length) continue;
-    const lo = mine.reduce((a, b) => (b.midi < a.midi ? b : a));
-    const hi = mine.reduce((a, b) => (b.midi > a.midi ? b : a));
-    const name = hand === 'R' ? 'Right hand' : 'Left hand';
-    if (score.handPosition) {
-      hands.push(`${name}: ${hand === 'R' ? 'thumb' : 'little finger'} on ${pitchLabel(score.handPosition[hand])}`);
-    } else {
-      hands.push(`${name}: ${pitchLabel(lo.pitch)} to ${pitchLabel(hi.pitch)}`);
-    }
-  }
-  const first = notes[0];
-  const barNo = (mi) => mi + (score.pickupTicks ? 0 : 1);
-  const together = score.measures.map((m, i) => (m.acc && !m.acc.handover ? barNo(i) : null)).filter((x) => x !== null);
-  let togetherText = '';
-  if (together.length) {
-    const throughout = together.length === score.measures.filter((m) => !m.pickup).length;
-    const runs = [];
-    for (const b of together) {
-      const r = runs[runs.length - 1];
-      if (r && b === r[1] + 1) r[1] = b;
-      else runs.push([b, b]);
-    }
-    const lhMelody = score.measures.some((m) => m.acc && !m.acc.handover && m.acc.hand === 'R');
-    togetherText = ` ${throughout ? 'Both hands play throughout' : `Both hands play in bars ${runs.map(([a, z]) => (a === z ? a : `${a}–${z}`)).join(', ')}`}${lhMelody ? '; in places the tune moves to the left hand under right-hand chords' : ''}.`;
-  }
-  items.push(['Which hand starts, and on which note? Where does each hand sit?', `The <strong>${first.hand === 'R' ? 'right' : 'left'} hand</strong> starts on ${pitchLabel(first.pitch)}. ${hands.join('; ')}.${togetherText}`]);
-
-  const watch = [];
-  const accidentals = events.filter((e) => !e.rest && e.pitch.a !== key.sig[e.pitch.l]).length + accEvents.filter((e) => !e.rest && e.chord.some((p) => p.a !== key.sig[p.l])).length;
-  if (accidentals) watch.push(`${accidentals} accidental${accidentals > 1 ? 's' : ''}`);
-  if (events.some((e) => e.tie)) watch.push('ties');
-  if (events.some((e) => e.ticks === 72 || e.ticks === 36) && !meter.compound) watch.push('dotted rhythms');
-  if (events.some((e) => e.rest)) watch.push('rests');
-  if (events.some((e) => e.ticks === 12)) watch.push('semiquavers');
-  if (events.some((e) => e.tuplet)) watch.push('triplets');
-  let leaps = 0;
-  for (let i = 1; i < notes.length; i++) if (notes[i].hand === notes[i - 1].hand && Math.abs(notes[i].midi - notes[i - 1].midi) >= 5) leaps++;
-  if (leaps) watch.push(`${leaps} leap${leaps > 1 ? 's' : ''} of a fourth or more`);
-  const shapeAnswer = watch.length ? `Watch for ${watch.join(', ')}.` : 'Nothing unusual — steps, small skips and repeated notes.';
-
-  const ex = score.expression;
-  if (ex && (ex.character || ex.dynamics.length > 1 || ex.hairpins.length || ex.slurs.length || ex.artics.length)) {
-    const parts = [];
-    if (ex.character) parts.push(`<strong>${ex.character}</strong>`);
-    const marks = ex.dynamics.map((d) => d.mark);
-    if (marks.length) parts.push(`starts <em>${marks[0]}</em> (${DYNAMIC_WORDS[marks[0]]})${marks.length > 1 ? `, then ${marks.slice(1).map((m) => `<em>${m}</em>`).join(', ')}` : ''}`);
-    const cresc = ex.hairpins.filter((h) => h.type === 'cresc').length;
-    const dim = ex.hairpins.length - cresc;
-    if (cresc || dim) parts.push([cresc ? `${cresc} crescendo${cresc > 1 ? 's' : ''}` : '', dim ? `${dim} diminuendo${dim > 1 ? 's' : ''}` : ''].filter(Boolean).join(' and '));
-    const kinds = new Set(ex.artics.map((a) => a.type));
-    const art = [ex.slurs.length ? 'slurs' : '', kinds.has('a.') ? 'staccato' : '', kinds.has('a>') ? 'accents' : '', kinds.has('a-') ? 'tenuto' : ''].filter(Boolean);
-    if (art.length) parts.push(art.join(', '));
-    items.push(['Trace the shape, then read the markings. What must you watch for?', `${shapeAnswer} Markings: ${parts.join('; ')}.`]);
-  } else {
-    items.push(['Trace the shape: steps, skips, repeats. What else must you watch for?', shapeAnswer]);
-  }
-
-  let busiest = 0;
-  const busy = (m) => m.events.length + (m.acc ? m.acc.events.length : 0);
-  score.measures.forEach((m, i) => {
-    if (busy(m) > busy(score.measures[busiest])) busiest = i;
-  });
-  items.push(['Which bar looks hardest? Hear its rhythm in your head and choose a tempo you can keep.', `Bar ${Math.max(1, barNo(busiest))} is the busiest.`]);
-  $('scanList').innerHTML = items.map(([q, a]) => `<li><span class="q">${q}</span><button class="reveal" type="button" aria-expanded="false">Check</button><span class="a" hidden>${a}</span></li>`).join('');
-}
-
 // Draw the piece to fit the stage. Only if it cannot fit at a readable size does the stage
 // (never the page) scroll; a second pass then leaves room for the scrollbar.
 function drawScore() {
@@ -205,10 +99,6 @@ function follow(measureIndex) {
   $('stageScroll').scrollTo({ top: h.systemTop(measureIndex) });
 }
 
-function openSheet(open) {
-  $('sideCol').classList.toggle('is-open', open);
-}
-
 function setPiece(score) {
   cancelRun();
   stopListening();
@@ -228,10 +118,8 @@ function setPiece(score) {
   // (the key and time signature are for the student to read from the score, so are not named here)
   const excerpt = score.credit && score.credit.excerpt;
   $('pieceMeta').textContent = `${score.subtitle ? `${score.subtitle} · ` : ''}${levelById(score.levelId).name} · ${excerpt || `${bars} bars`}`;
-  openSheet(false);
   $('tempoGlyph').innerHTML = noteGlyph(meter);
   $('tempoVal').textContent = state.tempo;
-  buildScan(score);
   drawScore();
   updateSteps();
   setStatus('');
@@ -248,10 +136,10 @@ function renderLevels() {
   const attempts = store.attempts;
   $('levelRail').innerHTML = LEVELS.map((l) => {
     const secure = levelStats(attempts, l.id).secure;
-    return `<button class="level-chip${l.id === state.levelId ? ' is-active' : ''}${secure ? ' is-secure' : ''}" role="tab" aria-selected="${l.id === state.levelId}" data-level="${l.id}">${l.name}<span class="tick" aria-label="secure">✓</span></button>`;
+    const short = l.id === 0 ? '<span class="lv-long">Foundation</span><span class="lv-short">F</span>' : l.name.replace('Grade ', '');
+    const label = `${l.name}${secure ? ' (secure)' : ''}`;
+    return `<button class="level-chip${l.id === state.levelId ? ' is-active' : ''}${secure ? ' is-secure' : ''}" type="button" role="tab" aria-selected="${l.id === state.levelId}" aria-label="${label}" title="${label}${l.summary ? ` — ${escapeHtml(l.summary)}` : ''}" data-level="${l.id}">${short}</button>`;
   }).join('');
-  const level = levelById(state.levelId);
-  $('levelNote').innerHTML = `<strong>${level.name}.</strong> ${level.summary}`;
 }
 
 function setLevel(id) {
@@ -269,23 +157,27 @@ function updateSteps() {
     el.classList.toggle('is-done', !!done[mode]);
     el.setAttribute('aria-selected', mode === state.mode);
   });
-  $('howTitle').textContent = HOW[state.mode][0];
-  $('howText').innerHTML = HOW[state.mode][1];
   $('tempoBox').classList.toggle('is-off', state.mode === 'pitch');
   $('heardBox').classList.toggle('is-off', state.mode === 'rhythm');
   $('tapBtn').hidden = !(state.mode === 'rhythm' && state.opts.tap);
   $('beats').style.visibility = state.mode === 'pitch' ? 'hidden' : 'visible';
 }
 
+// Hides the result bar and clears the colours from the score; the stage grows back, so the
+// score is drawn again to fill it.
+function clearResult() {
+  const shown = !$('resultPanel').hidden;
+  state.result = null;
+  $('resultPanel').hidden = true;
+  if (state.handle) state.handle.clear();
+  if (shown) drawScore();
+}
+
 function setMode(mode) {
   if (state.run) cancelRun();
   state.mode = mode;
   store.saveSettings({ mode });
-  if (state.result && state.result.kind !== mode) {
-    state.result = null;
-    $('resultPanel').hidden = true;
-    if (state.handle) state.handle.clear();
-  }
+  if (state.result && state.result.kind !== mode) clearResult();
   updateSteps();
   setStatus('');
 }
@@ -298,29 +190,97 @@ function renderBeats() {
 
 // ------------------------------------------------------------------ microphone
 
+const IS_FIREFOX = /firefox/i.test(navigator.userAgent);
+const IS_SAFARI = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
+
 function updateMicChip(error) {
   const chip = $('micBtn');
   chip.classList.toggle('is-on', engine.micOn);
-  chip.classList.toggle('is-error', !!error);
-  $('micLabel').textContent = error ? 'Microphone blocked' : engine.micOn ? 'Microphone on' : 'Enable microphone';
+  chip.classList.toggle('is-error', !!error && !engine.micOn);
+  $('micLabel').textContent = error && !engine.micOn ? 'Microphone blocked' : engine.micOn ? 'Microphone on' : 'Enable microphone';
+  if (engine.micOn) chip.title = `${engine.micLabel || 'Microphone'} — click to turn off`;
+  else chip.removeAttribute('title');
+}
+
+// What to do when the browser refuses the microphone, in that browser's own words.
+function micHelp(e) {
+  const name = e && e.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    const where = IS_FIREFOX
+      ? 'click the crossed-out microphone at the left of the address bar, clear “Blocked Temporarily” or “Blocked”, then press Start again'
+      : IS_SAFARI
+        ? 'open Safari › Settings for This Website and set Microphone to Allow, then press Start again'
+        : 'click the icon at the left of the address bar, set Microphone to Allow, then press Start again';
+    return `The microphone is blocked. To allow it, ${where}. (For the Rhythm step you can also switch on “Tap the rhythm” in Settings.) If it is still silent, check that the system lets the browser use the microphone.`;
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone was found. Plug one in (or choose another in Settings) and press Start again.';
+  if (name === 'NotReadableError' || name === 'AbortError') return 'The microphone is busy — another app or tab may be using it. Close it and press Start again.';
+  if (name === 'InsecureContext') return 'The microphone only works on a secure page. Open the site with https:// (or on localhost).';
+  return `No microphone could be opened (${e && e.message ? e.message : 'unknown error'}).`;
 }
 
 async function ensureMic() {
   if (state.sim || engine.micOn) return true;
   try {
-    setStatus('Waiting for microphone permission…');
+    setStatus(IS_FIREFOX ? 'Allow the microphone in the box under the address bar…' : 'Waiting for microphone permission…');
     await engine.enableMic();
     updateMicChip();
     setStatus('');
+    if (engine.micId === '' && store.settings.micId) store.saveSettings({ micId: '' }); // the saved input is gone
+    refreshInputs();
     return true;
   } catch (e) {
     updateMicChip(true);
-    const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
-    setStatus(denied
-      ? 'The microphone is blocked. Allow it in your browser’s site settings, then press Start again — or switch on “Tap the rhythm” for the Rhythm step.'
-      : `No microphone could be opened (${e && e.message ? e.message : 'unknown error'}).`, true);
+    setStatus(micHelp(e), true);
     return false;
   }
+}
+
+// Settings: the list of inputs, filled in (with names) once the microphone is allowed.
+async function refreshInputs() {
+  const select = $('micSelect');
+  const list = await engine.inputs();
+  const current = engine.micId;
+  select.innerHTML = '<option value="">System default</option>' + list.map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Microphone ${i + 1}`)}</option>`).join('');
+  select.value = list.some((d) => d.deviceId === current) ? current : '';
+}
+
+// Settings: a live level meter while the dialog is open.
+const micTest = { unsub: null };
+function stopMicTest() {
+  if (micTest.unsub) micTest.unsub();
+  micTest.unsub = null;
+  $('micTestFill').style.width = '0%';
+  $('micTestBtn').textContent = 'Test';
+}
+
+async function startMicTest() {
+  if (micTest.unsub) {
+    stopMicTest();
+    return;
+  }
+  if (!(await ensureMic())) {
+    $('micNote').textContent = $('status').textContent;
+    $('micNote').classList.add('is-bad');
+    return;
+  }
+  $('micNote').classList.remove('is-bad');
+  $('micNote').textContent = `Listening on ${engine.micLabel || 'the default microphone'}. Play a note: the bar should jump, then fall back.`;
+  micTest.unsub = engine.onAudio((samples) => {
+    $('micTestFill').style.width = `${pct(levelFromSamples(samples))}%`;
+  });
+  $('micTestBtn').textContent = 'Stop';
+}
+
+async function chooseInput(id) {
+  engine.micId = id;
+  store.saveSettings({ micId: id });
+  if (!engine.micOn) return;
+  const testing = !!micTest.unsub;
+  stopMicTest();
+  engine.disableMic();
+  await ensureMic();
+  if (testing) startMicTest();
 }
 
 function levelFromSamples(samples) {
@@ -346,12 +306,13 @@ function hideOverlay() {
 
 function setRunning(on) {
   const btn = $('startBtn');
-  btn.textContent = on ? 'Stop' : 'Start';
+  $('startLabel').textContent = on ? 'Stop' : 'Start';
   btn.classList.toggle('is-stop', on);
   $('newBtn').disabled = on;
   $('libraryBtn').disabled = on;
   $('optionsBtn').disabled = on;
   $('listenBtn').disabled = on;
+  document.querySelectorAll('.level-chip, .step').forEach((b) => { b.disabled = on; });
 }
 
 function cancelRun() {
@@ -387,9 +348,7 @@ async function start() {
     return;
   }
   stopListening();
-  state.result = null;
-  $('resultPanel').hidden = true;
-  if (state.handle) state.handle.clear();
+  clearResult();
   if (state.mode === 'pitch') await startPitch();
   else await startTimed(state.mode);
 }
@@ -787,7 +746,6 @@ function showResult(kind, exp, result) {
   const nextBtn = $('nextBtn');
   nextBtn.textContent = nextMode ? `Next: ${nextMode === 'pitch' ? 'Pitch' : 'Perform'}` : 'Next piece';
   nextBtn.onclick = () => {
-    openSheet(false);
     if (nextMode) {
       setMode(nextMode);
     } else {
@@ -812,10 +770,10 @@ function showResult(kind, exp, result) {
   }
 
   $('resultPanel').hidden = false;
+  $('resultPanel').querySelector('.result-body').scrollTop = 0;
+  drawScore(); // the stage is shorter now; drawing again repaints the result on the score
   setStatus(kind === 'pitch' && result.unplayed ? 'Stopped before the end.' : '');
-  $('sideCol').scrollTop = 0;
   $('stageScroll').scrollTop = 0;
-  openSheet(true);
   window.dispatchEvent(new CustomEvent('pv:result', { detail: { kind, result } }));
 }
 
@@ -826,7 +784,8 @@ function stopListening() {
   state.listening = false;
   clearTimeout(stopListening.timer);
   engine.stopAll();
-  $('listenBtn').textContent = 'Listen';
+  $('listenLabel').textContent = 'Listen';
+  $('listenBtn').classList.remove('is-on');
 }
 
 async function listen() {
@@ -844,7 +803,8 @@ async function listen() {
   const zero = engine.now() + 0.25 + exp.pickupSec;
   await engine.playNotes(exp.notes, zero, {});
   state.listening = true;
-  $('listenBtn').textContent = 'Stop';
+  $('listenLabel').textContent = 'Stop';
+  $('listenBtn').classList.add('is-on');
   stopListening.timer = setTimeout(stopListening, (exp.pickupSec + exp.totalSec + 0.8) * 1000);
 }
 
@@ -877,14 +837,9 @@ function renderProgress() {
     : '<li class="empty">Nothing yet. Your first attempt will appear here.</li>';
 }
 
-// ------------------------------------------------------------------ method page + library
-
-function renderSpec() {
-  $('specBody').innerHTML = LEVELS.map((l) => `<tr><td>${l.name}</td><td>${l.features.join(' · ')}</td></tr>`).join('');
-}
+// ------------------------------------------------------------------ library
 
 function renderLibrary() {
-  renderCredits();
   $('libList').innerHTML = LIBRARY.map((p) => `<li><button class="lib-item" type="button" data-piece="${p.id}"><strong>${p.title}</strong><small>${p.subtitle}</small><span class="pill">${levelById(p.levelId).name}</span></button></li>`).join('');
   renderBook();
 }
@@ -910,26 +865,12 @@ function showView(name) {
   });
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', t.dataset.view === name));
   document.body.dataset.view = name;
-  openSheet(false);
   if (name === 'progress') renderProgress();
   if (name === 'practice') drawScore();
   window.scrollTo({ top: 0 });
 }
 
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-
-// Method page: who wrote the library's music, and where each excerpt was transcribed from.
-function renderCredits() {
-  const el = $('musicCredits');
-  if (!el) return;
-  el.innerHTML = LIBRARY.filter((p) => p.credit && p.credit.composer).map((p) => {
-    const c = p.credit;
-    const src = c.source
-      ? ` Transcribed from the ${escapeHtml(c.source.edition)}, typeset by ${escapeHtml(c.source.typesetter)} for the <a href="${escapeHtml(c.source.url)}" target="_blank" rel="noopener">Mutopia Project</a> (public domain).`
-      : '';
-    return `<li><strong>${escapeHtml(c.composer)}</strong> (${escapeHtml(c.life)}) — <cite>${escapeHtml(c.work)}</cite>${c.collection ? `, from the ${escapeHtml(c.collection)}` : ''}${c.note ? ` (${escapeHtml(c.note)})` : ''}; ${escapeHtml(c.excerpt)}. ${escapeHtml(levelById(p.levelId).name)}.${src}</li>`;
-  }).join('');
-}
 
 function changeTempo(delta) {
   const meter = meterInfo(state.score.time);
@@ -942,14 +883,14 @@ function changeTempo(delta) {
 
 function init() {
   const s = store.settings;
+  if (typeof s.micId === 'string') engine.micId = s.micId;
   if (Number.isInteger(s.levelId) && LEVELS[s.levelId]) state.levelId = s.levelId;
-  if (['rhythm', 'pitch', 'perform'].includes(s.mode)) state.mode = s.mode;
+  if (MODES.includes(s.mode)) state.mode = s.mode;
   state.opts = { ...state.opts, ...(s.opts || {}) };
   if (params.has('level') && LEVELS[Number(params.get('level'))]) state.levelId = Number(params.get('level'));
-  if (params.has('mode') && HOW[params.get('mode')]) state.mode = params.get('mode');
+  if (params.has('mode') && MODES.includes(params.get('mode'))) state.mode = params.get('mode');
 
   renderLevels();
-  renderSpec();
   renderLibrary();
 
   for (const [id, key] of [['optPrep', 'prep'], ['optClick', 'click'], ['optAhead', 'ahead'], ['optTap', 'tap']]) {
@@ -975,19 +916,18 @@ function init() {
     else start();
   });
   $('listenBtn').addEventListener('click', listen);
-  $('againBtn').addEventListener('click', () => {
-    openSheet(false);
-    start();
-  });
+  $('againBtn').addEventListener('click', () => start());
   $('tempoDown').addEventListener('click', () => changeTempo(-1));
   $('tempoUp').addEventListener('click', () => changeTempo(1));
   $('micBtn').addEventListener('click', async () => {
     if (engine.micOn) {
       if (state.run) cancelRun();
+      stopMicTest();
       engine.disableMic();
       updateMicChip();
-    } else {
-      await ensureMic();
+    } else if (await ensureMic()) {
+      setStatus('');
+      toast('Microphone on. Choose a step and press Start.');
     }
   });
   $('tapBtn').addEventListener('pointerdown', (e) => {
@@ -1006,22 +946,26 @@ function init() {
     // Firefox activates a focused button on key-up; keep Space for tapping only
     if (e.code === 'Space' && state.run && state.run.tap) e.preventDefault();
   });
-  $('scanList').addEventListener('click', (e) => {
-    const btn = e.target.closest('.reveal');
-    if (!btn) return;
-    const answer = btn.parentElement.querySelector('.a');
-    answer.hidden = !answer.hidden;
-    btn.textContent = answer.hidden ? 'Check' : 'Hide';
-    btn.setAttribute('aria-expanded', String(!answer.hidden));
-  });
   const optDialog = $('optionsDialog');
-  $('optionsBtn').addEventListener('click', () => optDialog.showModal());
+  $('optionsBtn').addEventListener('click', () => {
+    refreshInputs();
+    optDialog.showModal();
+  });
+  optDialog.addEventListener('close', stopMicTest);
+  $('micTestBtn').addEventListener('click', startMicTest);
+  $('micSelect').addEventListener('change', (e) => chooseInput(e.target.value));
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshInputs);
+  engine.onMicLost = () => {
+    if (state.run && !state.run.tap && !state.sim) cancelRun();
+    updateMicChip();
+    stopMicTest();
+    setStatus('The microphone was switched off. Press Start (or the microphone button) to use it again.', true);
+  };
   $('optClose').addEventListener('click', () => optDialog.close());
   optDialog.addEventListener('click', (e) => {
     if (e.target === optDialog) optDialog.close();
   });
-  $('guideBtn').addEventListener('click', () => openSheet(!$('sideCol').classList.contains('is-open')));
-  $('sheetClose').addEventListener('click', () => openSheet(false));
+  $('resultClose').addEventListener('click', clearResult);
 
   const dialog = $('libraryDialog');
   $('libraryBtn').addEventListener('click', () => {

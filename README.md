@@ -32,8 +32,8 @@ browser and never leaves the device.
   (Beethoven, Haydn), and short two-hand excerpts by Petzold, Mozart, Burgmüller, Beethoven,
   Clementi, Kuhlau, J. S. Bach and Chopin, placed at the grade whose demands they match. Each
   excerpt keeps the composer's notes and markings and was transcribed from a public-domain
-  Mutopia Project edition (only files the typesetter placed in the public domain); credits,
-  with links, are listed on the Method page.
+  Mutopia Project edition (only files the typesetter placed in the public domain); each
+  excerpt's composer, work and source edition are recorded with it in `js/library.js`.
 - **The AMEB *Sight Reading* book** (`js/book/`) — all of its exercises but one (Grade 8
   no. 9, whose continuation page is missing from the scan), transcribed for personal practice.
   The book is under copyright: **keep this copy private** — do not publish the repository
@@ -50,7 +50,13 @@ browser and never leaves the device.
 - **Progress** — saved in the browser; a level is "secure" after three recent Perform
   attempts averaging 85%.
 
-The research and teaching sources behind these choices are listed on the app's **Method** page.
+The staging follows the research on sight-reading (rhythm before pitch, reading in patterns,
+looking ahead) and the order of tutor books such as Paul Harris's *Improve Your
+Sight-Reading!*.
+
+- **One-screen practice** — the score fills the window; levels sit in the top bar, results
+  appear in a slim bar under the score so the coloured notes stay in view, and Settings
+  holds the microphone choice (with a level test) and the practice options.
 
 ## Limits you should know about
 
@@ -97,8 +103,8 @@ notes, skipped notes, tempo changes, legato and dropped audio blocks.
 ```
 
 **Browser end-to-end checks** — `/tests/e2e.html` drives the real app in a frame: it checks
-that the Practice view fits one screen with nothing scrolling at five screen sizes, that the
-scan answers stay hidden, and it plays simulated performances through the live Web Audio
+that the Practice view fits one screen with nothing scrolling at five screen sizes, opens the
+real microphone through `getUserMedia` (skipped if the profile has no permission), and it plays simulated performances through the live Web Audio
 capture path in all three steps. It has been run in Firefox and Chromium. To run it headless
 (for example in Firefox) and collect the result:
 
@@ -107,7 +113,8 @@ python3 tests/report_server.py 8771 /tmp/e2e-report.json
 ```
 
 then open `http://localhost:8771/tests/e2e.html` in a browser profile that allows audio
-without a click (Firefox: `media.autoplay.default = 0`).
+without a click (Firefox: `media.autoplay.default = 0`; add `media.navigator.streams.fake =
+true` and `media.navigator.permission.disabled = true` to exercise the microphone path).
 
 **Engraving gallery** — `/tests/gallery.html` draws many scores on one page for checking the
 notation by eye: `?levels=3,5,8&seeds=1,2&w=1600&z=1.6` (generated pieces) or
