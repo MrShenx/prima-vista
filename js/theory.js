@@ -18,7 +18,7 @@ const KEY_TABLE = {
   'C#m': ['C', 1, 'minor', 4], 'G#m': ['G', 1, 'minor', 5],
   Dm: ['D', 0, 'minor', -1], Gm: ['G', 0, 'minor', -2], Cm: ['C', 0, 'minor', -3], Fm: ['F', 0, 'minor', -4],
   Bbm: ['B', -1, 'minor', -5],
-  Ddor: ['D', 0, 'dorian', 0, 'C'],
+  Ddor: ['D', 0, 'dorian', 0, 'C'], Edor: ['E', 0, 'dorian', 2, 'D'], Ador: ['A', 0, 'dorian', 1, 'G'],
 };
 
 const ACC_TEXT = { '-2': '𝄫', '-1': '♭', 0: '', 1: '♯', 2: '𝄪' };
@@ -131,8 +131,12 @@ export const DURATIONS = {
   48: { vex: 'q', dots: 0, name: 'crotchet' },
   36: { vex: '8', dots: 1, name: 'dotted quaver' },
   24: { vex: '8', dots: 0, name: 'quaver' },
+  32: { vex: 'q', dots: 0, name: 'triplet crotchet', tuplet: 3 },
+  18: { vex: '16', dots: 1, name: 'dotted semiquaver' },
   16: { vex: '8', dots: 0, name: 'triplet quaver', tuplet: 3 },
   12: { vex: '16', dots: 0, name: 'semiquaver' },
+  8: { vex: '16', dots: 0, name: 'triplet semiquaver', tuplet: 3 },
+  6: { vex: '32', dots: 0, name: 'demisemiquaver' },
 };
 
 // ---------------------------------------------------------------- metres
@@ -148,9 +152,9 @@ export function meterInfo(time) {
   if (den === 4) {
     segments = num === 5 ? [{ type: 's', beats: 3 }, { type: 's', beats: 2 }] : [{ type: 's', beats: num }];
     tempoUnit = 48;
-  } else if (key === '2/2') {
-    // cut time (library pieces only): crotchet grid for beaming, minim beats for the pulse
-    segments = [{ type: 's', beats: 4 }];
+  } else if (den === 2) {
+    // cut time and 3/2 (library pieces only): crotchet grid for beaming, minim beats for the pulse
+    segments = [{ type: 's', beats: num * 2 }];
     tempoUnit = 96;
   } else if (den === 8 && num % 3 === 0) {
     segments = [{ type: 'c', beats: num / 3 }];
@@ -168,7 +172,7 @@ export function meterInfo(time) {
   }
   let beats = [];
   for (const seg of segments) for (let i = 0; i < seg.beats; i++) beats.push(seg.type === 's' ? 48 : 72);
-  if (key === '2/2') beats = [96, 96];
+  if (den === 2) beats = Array(num).fill(96);
   const barTicks = beats.reduce((a, b) => a + b, 0);
   const beatStarts = [];
   let t = 0;

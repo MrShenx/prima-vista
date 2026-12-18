@@ -7,10 +7,10 @@
 //                       played, then asks the pitch frames what was sounding there.
 
 import { flattenScore } from './generator.js';
-import { meterInfo, secondsPerTick, midiName, keyInfo } from './theory.js';
+import { meterInfo, secondsPerTick, midiName, keyInfo, pitchLabel } from './theory.js';
 import { assessRhythm } from './onset.js';
 import { dominantPitch } from './pitch.js';
-import { checkAttack } from './chord.js';
+import { checkChord, estimateTuning, settleTime } from './chord.js';
 
 export { assessRhythm };
 
@@ -25,7 +25,7 @@ export function expectedNotes(score, tempo = score.tempo) {
     ...n,
     start: (n.startTick - lead) * spt,
     dur: n.durTicks * spt,
-    parts: n.parts.map((p) => ({ midi: p.midi, dur: p.durTicks * spt, hand: p.hand })),
+    parts: n.parts.map((p) => ({ midi: p.midi, pitch: p.pitch, dur: p.durTicks * spt, hand: p.hand, refs: p.refs, head: p.head })),
   }));
   return {
     notes,
@@ -37,6 +37,10 @@ export function expectedNotes(score, tempo = score.tempo) {
     barStarts: flat.barStarts.map((t) => (t - lead) * spt),
   };
 }
+
+// Pieces in which notes sound together (chords, or a melody over an accompaniment) are
+// judged by the chord-aware check, note by note; single lines by the pitch detector.
+export const usesChordCheck = (notes) => notes.some((n) => n.midis && n.midis.length > 1);
 
 // ------------------------------------------------------------------ pitch step
 
@@ -68,6 +72,9 @@ export class PitchFollower {
       const fresh = ev.attack || ev.midi !== this.lastMatched;
       if (accepts(expected, ev.midi) && fresh) {
         const res = this.results[this.index];
+        // a wrong note struck and let go before it was held still counts as a slip
+        const p = this.pending;
+        if (p && p.attack && !accepts(expected, p.midi) && ev.t - p.t >= 0.12 && Math.abs(p.midi - ev.midi) % 12 !== 0 && res.wrong[res.wrong.length - 1] !== p.midi) res.wrong.push(p.midi);
         res.status = res.wrong.length ? 'corrected' : 'correct';
         const index = this.index++;
         this.lastMatched = ev.midi;
@@ -138,24 +145,122 @@ export class PitchFollower {
   }
 }
 
-// Pitch step with both hands: the single-pitch detector cannot follow chords, so each attack
-// found by the onset detector is checked against the highlighted moment (and the next three,
-// in case the player has moved on). Returns NoteSegmenter-style events for PitchFollower.
-export function chordAttackEvents(follower, spectra, t, until = Infinity) {
-  if (follower.done) return [];
-  let heard = null;
-  for (let k = 0; k <= 3; k++) {
-    const note = follower.notes[follower.index + k];
-    if (!note) break;
-    const res = checkAttack(spectra, t, note.midi, note.midis || [note.midi], until);
-    if (!res.clear) return [];
-    if (res.correct) return [{ type: 'on', midi: note.midi, t, attack: true }];
-    if (k === 0) {
-      if (res.heard === null) return [];
-      heard = res.heard;
-    }
+// Pitch step when notes sound together: each attack found by the onset detector is checked,
+// note by note, against the highlighted moment. Notes heard are remembered, so a chord may be
+// played again, or one hand at a time; the cursor moves on once every note has been heard and
+// none was wrong. A wrong note (a neighbour heard in place of a written one) is recorded.
+// If the player has moved on (two attacks in a row match the next written moments, up to
+// three ahead) the cursor follows, as in PitchFollower.
+export class ChordFollower {
+  constructor(notes) {
+    this.notes = notes;
+    this.index = 0;
+    this.results = notes.map(() => ({ status: 'pending', wrong: [], slips: [], found: new Set(), tries: 0 }));
+    this.ahead = null; // moment matched by the previous attack, when it was ahead of the cursor
   }
-  return [{ type: 'on', midi: heard, t, attack: true }, { type: 'hold', midi: heard, t }];
+
+  get done() {
+    return this.index >= this.notes.length;
+  }
+
+  // Seconds of sound needed after an attack before it can be judged.
+  settle(spectra) {
+    const cur = this.notes[this.index];
+    return cur ? settleTime(spectra, Math.min(...cur.midis)) : 0;
+  }
+
+  // spectra: SpectrumStream frames; t: the attack; until: the next attack (if known).
+  // Returns { type: 'correct' | 'wrong' | 'partial' | 'resync', index, ... } or null.
+  onAttack(spectra, t, until = Infinity, tuning = 0) {
+    if (this.done) return null;
+    const cur = this.notes[this.index];
+    const res = this.results[this.index];
+    const prev = this.notes[this.index - 1];
+    const repeated = prev ? cur.midis.filter((m) => prev.midis.includes(m)) : [];
+    const chk = checkChord(spectra, t, cur.midis, until, tuning, { held: repeated });
+    if (!chk.clear) return null;
+    const wrong = chk.parts.filter((p) => p.status === 'wrong');
+    const heardHere = chk.parts.filter((p) => p.status === 'correct');
+
+    const stillMissing = cur.midis.filter((m) => !res.found.has(m) && !heardHere.some((p) => p.midi === m));
+    // Not this moment as written: has the player moved on? (a later moment heard in full)
+    let aheadK = null;
+    // the previous attack was heard as the next moment: a note that is repeated or still
+    // ringing can make this moment sound complete when the player has already moved on
+    // (an attack the onset detector missed leaves the cursor one behind), so look ahead first
+    const suspectAhead = !wrong.length && !stillMissing.length && this.ahead === this.index + 1;
+    if (wrong.length || stillMissing.length || suspectAhead) {
+      // the moment after the one the previous attack matched is tried first: an earlier one
+      // that merely shares a pitch with what is sounding would keep the cursor behind
+      const k0 = this.ahead !== null ? this.ahead - this.index + 1 : 0;
+      const order = k0 >= 2 && k0 <= 3 ? [k0, ...[1, 2, 3].filter((k) => k !== k0)] : [1, 2, 3];
+      for (const k of order) {
+        if (aheadK !== null) break;
+        const later = this.notes[this.index + k];
+        if (!later) continue;
+        // (a later moment that shares every note heard with this one proves nothing)
+        if (!later.midis.some((m) => !cur.midis.includes(m))) continue;
+        const before = this.notes[this.index + k - 1];
+        const c = checkChord(spectra, t, later.midis, until, tuning, { held: later.midis.filter((m) => before.midis.includes(m)) });
+        if (c.clear && c.parts.every((p) => p.status === 'correct')) aheadK = k;
+      }
+    }
+    if (aheadK !== null && aheadK >= 2 && this.ahead === this.index + aheadK - 1) {
+      const from = this.index;
+      const k = aheadK;
+      for (let m = from; m < from + k - 1; m++) this.results[m].status = 'skipped';
+      this.results[from + k - 1].status = 'correct';
+      this.results[from + k].status = 'correct';
+      this.index = from + k + 1;
+      this.ahead = null;
+      return { type: 'resync', index: this.index - 1, from, skipped: k - 1 };
+    }
+    if (suspectAhead) aheadK = null; // not confirmed: this moment was heard in full, so accept it
+    this.ahead = aheadK === null ? null : this.index + aheadK;
+    if (aheadK === null) for (const p of heardHere) res.found.add(p.midi);
+    // a wrong note is recorded even if it may be the player reading ahead: if they were, the
+    // cursor follows them on the next attack and this moment counts as passed over anyway
+    if (wrong.length) {
+      for (const p of wrong) {
+        if (!res.slips.some((x) => x.written === p.midi && x.heard === p.heard)) {
+          res.slips.push({ written: p.midi, heard: p.heard });
+          res.wrong.push(p.heard);
+        }
+      }
+      return { type: 'wrong', index: this.index, midi: wrong[0].heard, written: wrong[0].midi, slips: wrong.map((p) => ({ written: p.midi, heard: p.heard })) };
+    }
+    if (aheadK !== null) return null;
+    res.tries++;
+    const missing = cur.midis.filter((m) => !res.found.has(m));
+    // (after three tries with nothing wrong heard, a note the microphone cannot pick out of
+    // the chord is given the benefit of the doubt)
+    if (missing.length && res.tries < 3) return { type: 'partial', index: this.index, missing };
+    res.status = res.wrong.length ? 'corrected' : 'correct';
+    const index = this.index++;
+    return { type: 'correct', index, firstTry: res.status === 'correct' };
+  }
+
+  summary() {
+    const total = this.notes.length;
+    let correct = 0;
+    let corrected = 0;
+    let skipped = 0;
+    for (const r of this.results) {
+      if (r.status === 'correct') correct++;
+      else if (r.status === 'corrected') corrected++;
+      else if (r.status === 'skipped') skipped++;
+    }
+    const reached = correct + corrected + skipped;
+    return {
+      total,
+      correct,
+      corrected,
+      skipped,
+      unplayed: total - reached,
+      score: total ? correct / total : 0,
+      notes: this.results.map((r, i) => ({ index: i, status: r.status === 'pending' ? 'unplayed' : r.status, wrong: r.wrong.slice(), slips: r.slips.slice() })),
+    };
+  }
 }
 
 // ------------------------------------------------------------------ perform step
@@ -164,58 +269,63 @@ export function chordAttackEvents(follower, spectra, t, until = Infinity) {
 // onsets: onset times (seconds, same clock as the pitch frames)
 // frames: pitch frames from PitchStream
 // anchor: time on that clock at which note time 0 (the first full barline) was scheduled
-// spectra: SpectrumStream frames - when given (pieces with both hands), each note is checked
-//          with the chord-aware test instead of the single-pitch detector
+// spectra: SpectrumStream frames - when given (see usesChordCheck), every written note of
+//          each moment is checked on its own with the chord-aware test
+// Each result item has `parts`: one entry per written note { midi, status: 'correct' |
+// 'wrong' | 'unheard' | 'missed', heard }. The pitch score counts written notes.
 export function assessPerformance(notes, onsets, frames, { beatSec, anchor = null, spectra = null } = {}) {
   const expected = notes.map((n) => n.start);
   const first = expected.length ? expected[0] : 0;
   const rhythm = assessRhythm(expected, onsets, { beatSec, anchor: anchor === null ? null : anchor + first });
   const played = rhythm.notes.filter((r) => r.onset !== null).map((r) => r.onset).sort((x, y) => x - y);
+  const tuning = spectra ? estimateTuning(spectra) : 0;
   const out = [];
+  let partsTotal = 0;
   let pitchCorrect = 0;
+  let pitchWrong = 0;
+  let pitchUnclear = 0;
   for (const r of rhythm.notes) {
     const note = notes[r.index];
-    const item = { index: r.index, rhythm: r.status, dev: r.dev, hesitation: !!r.hesitation, pitch: 'missed', heard: null };
-    if (r.onset !== null && spectra) {
+    const written = note.midis && note.midis.length ? note.midis : [note.midi];
+    const item = { index: r.index, rhythm: r.status, dev: r.dev, hesitation: !!r.hesitation, pitch: 'missed', heard: null, parts: written.map((midi) => ({ midi, status: 'missed', heard: null })) };
+    if (r.onset !== null) {
       const next = played.find((t) => t > r.onset + 1e-6);
-      const res = checkAttack(spectra, r.onset, note.midi, note.midis || [note.midi], next === undefined ? Infinity : next);
-      if (res.correct) {
-        item.pitch = 'correct';
-        item.heard = note.midi;
-      } else if (res.heard === null) {
-        item.pitch = 'unclear';
+      if (spectra) {
+        const res = checkChord(spectra, r.onset, written, next === undefined ? Infinity : next, tuning, { held: true });
+        item.parts = res.parts.map((p) => ({ midi: p.midi, status: res.clear ? p.status : 'unheard', heard: res.clear ? p.heard : null }));
       } else {
-        item.pitch = 'wrong';
-        item.heard = res.heard;
+        const limit = Math.min(next === undefined ? Infinity : next, r.onset + Math.max(0.25, note.dur * rhythm.ratio));
+        // prefer frames whose analysis window lies wholly inside the note
+        let dom = dominantPitch(frames, r.onset + 0.05, limit - 0.035);
+        if (!dom) dom = dominantPitch(frames, r.onset + 0.02, limit + 0.02);
+        const status = !dom ? 'unheard' : accepts(note, dom.midi) ? 'correct' : 'wrong';
+        item.parts = [{ midi: note.midi, status, heard: dom ? dom.midi : null }];
       }
-    } else if (r.onset !== null) {
-      const next = played.find((t) => t > r.onset + 1e-6);
-      const limit = Math.min(next === undefined ? Infinity : next, r.onset + Math.max(0.25, note.dur * rhythm.ratio));
-      // prefer frames whose analysis window lies wholly inside the note
-      let dom = dominantPitch(frames, r.onset + 0.05, limit - 0.035);
-      if (!dom) dom = dominantPitch(frames, r.onset + 0.02, limit + 0.02);
-      if (!dom) {
-        item.pitch = 'unclear';
-      } else {
-        item.heard = dom.midi;
-        item.pitch = accepts(note, dom.midi) ? 'correct' : 'wrong';
-      }
+      const bad = item.parts.find((p) => p.status === 'wrong');
+      item.pitch = bad ? 'wrong' : item.parts.some((p) => p.status === 'unheard') ? 'unclear' : 'correct';
+      item.heard = bad ? bad.heard : item.pitch === 'correct' ? note.midi : null;
     }
-    if (item.pitch === 'correct') pitchCorrect++;
+    for (const p of item.parts) {
+      partsTotal++;
+      if (p.status === 'correct') pitchCorrect++;
+      else if (p.status === 'wrong') pitchWrong++;
+      else if (p.status === 'unheard') pitchUnclear++;
+    }
     out.push(item);
   }
-  const total = notes.length;
-  const pitchScore = total ? pitchCorrect / total : 0;
+  const pitchScore = partsTotal ? pitchCorrect / partsTotal : 0;
   return {
     notes: out,
     rhythm,
     pitchScore,
     rhythmScore: rhythm.score,
     score: (pitchScore + rhythm.score) / 2,
+    tuning,
     counts: {
       pitchCorrect,
-      pitchWrong: out.filter((x) => x.pitch === 'wrong').length,
-      pitchUnclear: out.filter((x) => x.pitch === 'unclear').length,
+      pitchWrong,
+      pitchUnclear,
+      notesTotal: partsTotal,
       ...rhythm.counts,
     },
   };
@@ -240,24 +350,37 @@ export function buildFeedback(kind, score, notes, result) {
   const tips = [];
   const slips = [];
 
-  const pitchItems = kind === 'pitch'
-    ? result.notes.filter((n) => n.wrong.length).map((n) => ({ index: n.index, heard: n.wrong[0] }))
-    : kind === 'perform' ? result.notes.filter((n) => n.pitch === 'wrong').map((n) => ({ index: n.index, heard: n.heard })) : [];
+  // every wrong note: the moment, the written note and what was heard instead
+  const pitchItems = [];
+  if (kind === 'pitch') {
+    for (const n of result.notes) {
+      if (n.slips && n.slips.length) for (const sl of n.slips) pitchItems.push({ index: n.index, written: sl.written, heard: sl.heard });
+      else if (n.wrong.length) pitchItems.push({ index: n.index, written: notes[n.index].midi, heard: n.wrong[0] });
+    }
+  } else if (kind === 'perform') {
+    for (const n of result.notes) for (const p of n.parts || []) if (p.status === 'wrong') pitchItems.push({ index: n.index, written: p.midi, heard: p.heard });
+  }
+  const twoHands = notes.some((n) => n.parts && new Set(n.parts.map((p) => p.hand)).size > 1);
 
   let leapSlips = 0;
   let accidentalSlips = 0;
   let octaveSlips = 0;
   for (const item of pitchItems) {
     const note = notes[item.index];
+    const part = (note.parts || []).find((p) => p.midi === item.written) || { midi: note.midi, pitch: note.pitch, hand: note.hand };
+    const melodic = item.written === note.midi;
     const prev = notes[item.index - 1];
-    const leap = prev && prev.hand === note.hand ? note.midi - prev.midi : 0;
+    const leap = melodic && prev && prev.hand === note.hand ? note.midi - prev.midi : 0;
     if (Math.abs(leap) >= 5) leapSlips++;
-    if (note.pitch && note.pitch.a !== key.sig[note.pitch.l]) accidentalSlips++;
-    else if (note.pitch && note.pitch.a !== 0 && Math.abs(item.heard - note.midi) === 1) accidentalSlips++;
-    if (item.heard !== null && item.heard !== note.midi && (item.heard - note.midi) % 12 === 0) octaveSlips++;
+    const sp = part.pitch;
+    if (sp && sp.a !== key.sig[sp.l] && Math.abs(item.heard - item.written) <= 2) accidentalSlips++;
+    else if (sp && sp.a !== 0 && Math.abs(item.heard - item.written) === 1) accidentalSlips++;
+    if (item.heard !== null && item.heard !== item.written && (item.heard - item.written) % 12 === 0) octaveSlips++;
+    const writtenName = sp ? pitchLabel(sp) : midiName(item.written, flats);
+    const hand = twoHands ? ` (${part.hand === 'L' ? 'left' : 'right'} hand)` : '';
     slips.push({
       bar: barOf(note, score),
-      text: `Bar ${barOf(note, score)}: played ${midiName(item.heard, flats)}, written ${midiName(note.midi, flats)}${Math.abs(leap) >= 3 ? ` — after a ${leap > 0 ? 'rising' : 'falling'} ${intervalName(leap)}` : ''}`,
+      text: `Bar ${barOf(note, score)}: played ${midiName(item.heard, flats)}, written ${writtenName}${hand}${Math.abs(leap) >= 3 ? ` — after a ${leap > 0 ? 'rising' : 'falling'} ${intervalName(leap)}` : ''}`,
     });
   }
   if (pitchItems.length) {

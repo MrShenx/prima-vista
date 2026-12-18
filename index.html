@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Prima Vista — Piano Sight-Reading Studio</title>
-  <meta name="description" content="Graded piano sight-reading practice with microphone feedback on rhythm and pitch. Unlimited new pieces written to AMEB and ABRSM grade parameters.">
+  <meta name="description" content="Graded piano sight-reading practice with microphone feedback on rhythm and pitch. Unlimited new pieces written to the AMEB grade standards.">
   <meta name="theme-color" content="#f6f3ee">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -183,7 +183,7 @@
           </ul>
 
           <h2>Exam alignment</h2>
-          <p>AMEB sets sight-reading from Grade 1 to Grade 8 “within the limits of the technical standard of the grade” (there is no test at Preliminary) and does not publish bar-by-bar parameters. ABRSM does, so the levels below follow ABRSM’s cumulative parameters and are mapped to the AMEB grade of the same number. Trinity and other boards are closely comparable.</p>
+          <p>AMEB sets sight-reading from Grade 1 to Grade 8 “within the limits of the technical standard of the grade” and does not publish bar-by-bar parameters. The levels below are calibrated against AMEB’s own <cite>Sight Reading</cite> book for piano (Preliminary to Grade 8): its teaching notes and the keys, metres, rhythms, textures and markings of its exercises. Foundation corresponds to Preliminary.</p>
           <div class="table-scroll">
             <table class="spec-table">
               <thead><tr><th>Level</th><th>What is new</th></tr></thead>
@@ -199,12 +199,12 @@
           <ul class="plain">
             <li><strong>Rhythm detection</strong> finds the instant each new sound begins (spectral-flux onset detection). It ignores pitch, so you can clap, tap the piano lid or play any notes.</li>
             <li><strong>Pitch detection</strong> measures the fundamental frequency of the sounding note (the McLeod pitch method) about fifty times a second. It ignores timing.</li>
-            <li><strong>Hands together</strong>, a single-pitch detector is confused by chords and held bass notes, so each attack is checked instead: the spectrum just after it is compared with the spectrum just before (held notes cancel out), the partials of the other notes struck with it are set aside, and the written note must explain what is new better than its neighbours a semitone or tone away.</li>
+            <li><strong>Notes together</strong> (chords, both hands), a single-pitch detector is confused, so each attack is checked against the score instead, <em>note by note</em>: the spectral peaks just after the attack are compared with those just before (held notes cancel out), and every written note must be found at its own partials, the ones it does not share with the other notes. A note a semitone or tone away that was struck instead is named and marked on its notehead.</li>
           </ul>
           <p>The Rhythm step uses only the first, the Pitch step only the second (or, with both hands, onsets and the check above), and Perform combines them. Dynamics and articulation are for you to show; they are not marked.</p>
           <h3>For reliable results</h3>
           <ul class="plain">
-            <li>Play <strong>without the sustain pedal</strong>. Up to Grade 2 the music is one line passed between the hands; from Grade 3 the hands play together. With both hands the melody note (or the bass, where only the accompaniment moves) is what is checked at each moment; a slip an octave below the written note cannot be told apart.</li>
+            <li>Play <strong>without the sustain pedal</strong>. Up to Grade 2 the music is one line passed between the hands; from Grade 3 the hands play together. With both hands every note of every chord is checked; a wrong note that falls exactly on the harmonics of another written note can only be reported as not heard.</li>
             <li>Put the phone or laptop close to the piano, in a quiet room. Digital pianos should use their speakers, not headphones.</li>
             <li>Leave “Click while playing” off unless you wear headphones.</li>
           </ul>
@@ -241,7 +241,9 @@
       <h2 id="libTitle">Library</h2>
       <button class="icon-btn" id="libClose" type="button" aria-label="Close">×</button>
     </header>
-    <p class="dialog-lead">Public-domain music, graded: traditional tunes, famous themes, and short excerpts from piano works by Bach, Mozart, Beethoven, Chopin and others (credits on the Method page). For true sight-reading, use <em>New piece</em>.</p>
+    <h3 class="dialog-sub">Sight Reading book <small>AMEB · Rosalie Bonighton</small></h3>
+    <div class="book-list" id="bookList"></div>
+    <h3 class="dialog-sub">Repertoire</h3>
     <ul class="lib-list" id="libList"></ul>
   </dialog>
 

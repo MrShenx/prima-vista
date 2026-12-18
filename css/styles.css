@@ -128,6 +128,10 @@ body[data-view='practice'] main { flex: 1; min-height: 0; width: 100%; display: 
 .pv-note.n-warn path { fill: var(--warn); stroke: var(--warn); }
 .pv-note.n-bad path { fill: var(--bad); stroke: var(--bad); }
 .pv-note.n-dim { opacity: 0.35; }
+/* one notehead of a chord judged on its own */
+.pv-note .vf-notehead.h-ok path { fill: var(--ok); stroke: var(--ok); }
+.pv-note .vf-notehead.h-warn path { fill: var(--warn); stroke: var(--warn); }
+.pv-note .vf-notehead.h-bad path { fill: var(--bad); stroke: var(--bad); }
 .pv-note.n-faded { opacity: 0.08; }
 .pv-bar { fill: rgba(184, 138, 53, 0.16); }
 .pv-mark { font: 700 13px var(--sans); }
@@ -284,6 +288,17 @@ body[data-view='practice'] main { flex: 1; min-height: 0; width: 100%; display: 
 .dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 6px; }
 .dialog-head h2 { font-size: 22px; }
 .dialog-lead { padding: 0 20px 10px; color: var(--ink-2); font-size: 14px; }
+.dialog-sub { margin: 6px 20px 6px; font: 600 13px/1.2 system-ui, sans-serif; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.dialog-sub small { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 6px; }
+.book-list { padding: 0 12px 12px; display: grid; gap: 2px; }
+.book-grade summary { cursor: pointer; padding: 8px 12px; border-radius: 10px; font-weight: 600; list-style-position: inside; }
+.book-grade summary:hover { background: #f5f1e9; }
+.book-grade summary span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 4px; }
+.book-nums { list-style: none; margin: 2px 0 8px; padding: 0 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; }
+.book-item { width: 100%; display: flex; align-items: baseline; gap: 8px; text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 8px 10px; cursor: pointer; min-height: 40px; }
+.book-item:hover { background: #f5f1e9; }
+.book-item b { font-variant-numeric: tabular-nums; min-width: 1.4em; }
+.book-item small { color: var(--ink-2); font-size: 12px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-list { list-style: none; margin: 0; padding: 0 12px 14px; display: grid; gap: 4px; }
 .lib-item { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 12px; padding: 10px 12px; cursor: pointer; }
 .lib-item:hover { background: #f5f1e9; border-color: var(--line); }

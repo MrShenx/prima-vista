@@ -2,14 +2,14 @@
 
 import { LEVELS, levelById } from './levels.js';
 import { generateScore, flattenScore } from './generator.js';
-import { LIBRARY } from './library.js';
+import { LIBRARY, BOOK, ALL_PIECES } from './library.js';
 import { keyInfo, meterInfo, midiName, pitchLabel, LETTERS } from './theory.js';
 import { renderScore } from './notation.js';
 import { AudioEngine } from './audio.js';
 import { PitchStream, NoteSegmenter, isVoiced } from './pitch.js';
 import { OnsetDetector } from './onset.js';
-import { SpectrumStream, settleTime } from './chord.js';
-import { PitchFollower, assessPerformance, assessRhythm, expectedNotes, buildFeedback, chordAttackEvents } from './assess.js';
+import { SpectrumStream, estimateTuning } from './chord.js';
+import { PitchFollower, ChordFollower, assessPerformance, assessRhythm, expectedNotes, buildFeedback, usesChordCheck } from './assess.js';
 import { store, levelStats, overall } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -86,13 +86,11 @@ function describeSignature(key) {
 
 const COUNTING = {
   '2/4': 'count 1 2', '3/4': 'count 1 2 3', '4/4': 'count 1 2 3 4', '5/4': 'count 1 2 3 · 1 2',
-  '2/2': 'cut time: two minim beats, 1 and 2 and', '3/8': 'one beat in a bar: 1-and-a', '6/8': 'two beats: 1-and-a 2-and-a', '9/8': 'three beats: 1-and-a 2-and-a 3-and-a',
+  '2/2': 'cut time: two minim beats, 1 and 2 and', '3/2': 'three minim beats: 1 and 2 and 3 and', '3/8': 'one beat in a bar: 1-and-a', '6/8': 'two beats: 1-and-a 2-and-a', '9/8': 'three beats: 1-and-a 2-and-a 3-and-a',
   '12/8': 'four beats of three quavers', '5/8': 'quavers grouped 3 + 2', '7/8': 'quavers grouped 2 + 2 + 3',
 };
 
 // both hands sounding together (a mid-bar change of hands is still one line)
-const hasAccompaniment = (score) => score.measures.some((m) => m.acc && !m.acc.handover);
-
 const DYNAMIC_WORDS = { pp: 'very soft', p: 'soft', mp: 'moderately soft', mf: 'moderately loud', f: 'loud', ff: 'very loud' };
 
 // The scan checklist asks questions; each answer stays hidden until the student asks for it.
@@ -216,6 +214,12 @@ function setPiece(score) {
   stopListening();
   state.score = score;
   state.tempo = score.tempo;
+  // a library or book piece from another grade moves the level rail (and New piece) with it
+  if (score.levelId !== undefined && score.levelId !== state.levelId && LEVELS[score.levelId]) {
+    state.levelId = score.levelId;
+    store.saveSettings({ levelId: score.levelId });
+    renderLevels();
+  }
   state.result = null;
   $('resultPanel').hidden = true;
   const meter = meterInfo(score.time);
@@ -400,8 +404,10 @@ function simulatedNotes(exp) {
     const next = exp.notes[i + 1];
     const gap = next ? next.start - n.start : n.dur;
     const midi = sim.wrong && sim.wrong[i] !== undefined ? sim.wrong[i] : n.midi;
+    // sim.swap { 'moment:writtenMidi': midi } changes any written note (an inner chord note ...)
+    const swapped = (m) => (sim.swap && sim.swap[`${i}:${m}`] !== undefined ? sim.swap[`${i}:${m}`] : m);
     // the melody note is released before the next one; accompanying notes are held
-    const parts = (n.parts || [n]).map((p) => (p.midi === n.midi ? { midi, dur: Math.min(p.dur, gap) * ratio } : { midi: p.midi, dur: p.dur * ratio }));
+    const parts = (n.parts || [n]).map((p) => (p.midi === n.midi ? { midi: swapped(midi), dur: Math.min(p.dur, gap) * ratio } : { midi: swapped(p.midi), dur: p.dur * ratio }));
     out.push({ midi, start: n.start * ratio + shift, dur: Math.min(n.dur, gap) * ratio, parts });
   });
   return out;
@@ -481,8 +487,8 @@ async function startTimed(kind) {
   const sr = engine.sampleRate;
   const onset = new OnsetDetector(sr);
   const pitch = kind === 'perform' ? new PitchStream(sr) : null;
-  // with both hands, pitch is judged by the chord-aware check (chord.js)
-  const spec = kind === 'perform' && hasAccompaniment(score) ? new SpectrumStream(sr) : null;
+  // where notes sound together, pitch is judged note by note by the chord-aware check (chord.js)
+  const spec = kind === 'perform' && usesChordCheck(exp.notes) ? new SpectrumStream(sr) : null;
   run.spectra = spec ? [] : null;
   if (!useTap) {
     await engine.ensureCapture();
@@ -585,9 +591,9 @@ async function startPitch() {
 
   const pitch = new PitchStream(engine.sampleRate);
   const seg = new NoteSegmenter();
-  const follower = new PitchFollower(exp.notes);
-  // both hands: onsets + the chord-aware check instead of following a single pitch
-  const both = hasAccompaniment(score);
+  // notes together: onsets + the chord-aware check instead of following a single pitch
+  const both = usesChordCheck(exp.notes);
+  const follower = both ? new ChordFollower(exp.notes) : new PitchFollower(exp.notes);
   const onset = both ? new OnsetDetector(engine.sampleRate) : null;
   const spec = both ? new SpectrumStream(engine.sampleRate) : null;
   const spectra = [];
@@ -604,8 +610,11 @@ async function startPitch() {
   };
   run.finish = finish;
 
-  const apply = (ev) => {
-    const res = follower.onEvent(ev);
+  const written = (index, midi) => {
+    const part = exp.notes[index].parts.find((p) => p.midi === midi);
+    return part && part.pitch ? pitchLabel(part.pitch) : midiName(midi, preferFlats());
+  };
+  const react = (res) => {
     if (!res) return;
     if (res.type === 'correct') {
       handle.setState(exp.notes[res.index].refs, res.firstTry ? 'n-ok' : 'n-warn');
@@ -616,7 +625,11 @@ async function startPitch() {
       handle.setState(exp.notes[res.index].refs, 'n-ok');
       setStatus('Carrying on from where you are.');
     } else if (res.type === 'wrong') {
-      setStatus(`Heard ${midiName(res.midi, preferFlats())} — look again at the highlighted note.`, true);
+      const w = res.written !== undefined ? res.written : exp.notes[res.index].midi;
+      setStatus(`Heard ${midiName(res.midi, preferFlats())}, not ${written(res.index, w)} — look again at the highlighted note${exp.notes[res.index].midis.length > 1 ? 's' : ''}.`, true);
+    } else if (res.type === 'partial') {
+      setStatus(`Not every note was heard — play ${res.missing.length > 1 ? 'all the highlighted notes' : `the ${written(res.index, res.missing[0])} too`}.`);
+      return;
     }
     if (follower.done) {
       handle.setCurrent(null);
@@ -631,7 +644,7 @@ async function startPitch() {
     $('meterFill').style.width = `${pct(levelFromSamples(samples))}%`;
     for (const f of pitch.push(samples, start)) {
       $('heardNote').textContent = isVoiced(f) ? midiName(f.note, preferFlats()) : '—';
-      if (!both) for (const ev of seg.push(f)) apply(ev);
+      if (!both) for (const ev of seg.push(f)) react(follower.onEvent(ev));
     }
     if (!both) return;
     for (const o of onset.push(samples, start)) queue.push(o.t);
@@ -641,10 +654,9 @@ async function startPitch() {
     while (spectra.length && spectra[0].end < last - 3) spectra.shift();
     // judge each attack once enough sound after it has been analysed
     while (queue.length && !follower.done) {
-      const cur = exp.notes[follower.index];
-      if (last < queue[0] + settleTime(spectra, Math.min(...cur.midis))) break;
+      if (last < queue[0] + follower.settle(spectra)) break;
       const t = queue.shift();
-      for (const ev of chordAttackEvents(follower, spectra, t, queue.length ? queue[0] : Infinity)) apply(ev);
+      react(follower.onAttack(spectra, t, queue.length ? queue[0] : Infinity, estimateTuning(spectra)));
     }
   });
 
@@ -692,7 +704,7 @@ function showResult(kind, exp, result) {
   } else {
     const c = result.counts;
     rings = ring('Pitch', result.pitchScore) + ring('Rhythm', result.rhythmScore);
-    stats = stat('right notes', c.pitchCorrect, 'ok') + stat('wrong notes', c.pitchWrong, 'bad') + stat('unclear', c.pitchUnclear, '') + stat('on time', c.ok, 'ok') + stat('early', c.early, 'warn') + stat('late', c.late - c.hesitations, 'warn') + stat(c.hesitations === 1 ? 'hesitation' : 'hesitations', c.hesitations, 'warn') + stat('missed', c.missed, 'bad');
+    stats = stat('right notes', c.pitchCorrect, 'ok') + stat('wrong notes', c.pitchWrong, 'bad') + stat('not heard', c.pitchUnclear, '') + stat('on time', c.ok, 'ok') + stat('early', c.early, 'warn') + stat('late', c.late - c.hesitations, 'warn') + stat(c.hesitations === 1 ? 'hesitation' : 'hesitations', c.hesitations, 'warn') + stat('missed', c.missed, 'bad');
     const hit = c.ok + c.early + c.late;
     if (hit >= 2) stats += `<li>Your tempo: <strong>${noteGlyph(meterInfo(score.time))} = ${Math.round(state.tempo / result.rhythm.ratio)}</strong></li>`;
     headline = 'Performance result';
@@ -716,7 +728,9 @@ function showResult(kind, exp, result) {
       for (const n of result.notes) {
         const refs = notes[n.index].refs;
         h.setState(refs, n.status === 'correct' ? 'n-ok' : n.status === 'corrected' ? 'n-warn' : n.status === 'skipped' ? 'n-bad' : 'n-dim');
-        if (n.status === 'corrected') h.mark(refs, midiName(n.wrong[0], preferFlats()), 'warn');
+        // in a chord, the noteheads that were played wrongly first
+        if (n.status === 'corrected') for (const sl of n.slips || []) for (const p of notes[n.index].parts) if (p.midi === sl.written) h.setHead(p.refs, p.head, 'h-warn');
+        if (n.status === 'corrected') h.mark(refs, [...new Set(n.wrong)].map((m) => midiName(m, preferFlats())).join(' '), 'warn');
         else if (n.status === 'skipped') h.mark(refs, '—', 'bad');
       }
     } else {
@@ -724,8 +738,24 @@ function showResult(kind, exp, result) {
         const refs = notes[n.index].refs;
         const pitchBad = n.pitch === 'wrong' || n.pitch === 'missed';
         const rhythmOff = n.rhythm !== 'ok';
-        h.setState(refs, pitchBad ? 'n-bad' : rhythmOff || n.pitch === 'unclear' ? 'n-warn' : 'n-ok');
-        if (n.pitch === 'wrong') h.mark(refs, midiName(n.heard, preferFlats()), 'bad');
+        const parts = notes[n.index].parts;
+        if (n.parts.length > 1 || parts.length > 1) {
+          // notes struck together: each hand's chord is coloured by its own notes (stems and
+          // beams), and each notehead green, red (wrong) or amber (not heard)
+          h.setState(refs, n.pitch === 'missed' ? 'n-bad' : rhythmOff ? 'n-warn' : 'n-ok');
+          for (const r of n.parts) {
+            const mine = parts.filter((p) => p.midi === r.midi);
+            if (r.status === 'wrong') for (const p of mine) h.setState(p.refs, 'n-bad');
+            else if (r.status === 'unheard') for (const p of mine) if (!n.parts.some((o) => o.status === 'wrong' && parts.some((q) => q.midi === o.midi && q.refs === p.refs))) h.setState(p.refs, 'n-warn');
+          }
+          for (const r of n.parts) {
+            const cls = r.status === 'correct' ? 'h-ok' : r.status === 'wrong' ? 'h-bad' : r.status === 'unheard' ? 'h-warn' : null;
+            if (cls) for (const p of parts) if (p.midi === r.midi) h.setHead(p.refs, p.head, cls);
+          }
+        } else {
+          h.setState(refs, pitchBad ? 'n-bad' : rhythmOff || n.pitch === 'unclear' ? 'n-warn' : 'n-ok');
+        }
+        if (n.pitch === 'wrong') h.mark(refs, n.parts.filter((p) => p.status === 'wrong').map((p) => midiName(p.heard, preferFlats())).join(' '), 'bad');
         else if (n.rhythm === 'missed') h.mark(refs, '—', 'bad');
         else if (n.rhythm === 'early') h.mark(refs, '‹', 'warn');
         else if (n.hesitation) h.mark(refs, 'pause', 'warn');
@@ -856,6 +886,18 @@ function renderSpec() {
 function renderLibrary() {
   renderCredits();
   $('libList').innerHTML = LIBRARY.map((p) => `<li><button class="lib-item" type="button" data-piece="${p.id}"><strong>${p.title}</strong><small>${p.subtitle}</small><span class="pill">${levelById(p.levelId).name}</span></button></li>`).join('');
+  renderBook();
+}
+
+// The sight-reading book, by grade; the current level's grade opens.
+function renderBook() {
+  const el = $('bookList');
+  if (!el) return;
+  const grades = [...new Set(BOOK.map((p) => p.book.grade))];
+  el.innerHTML = grades.map((g) => {
+    const items = BOOK.filter((p) => p.book.grade === g).map((p) => `<li><button class="book-item" type="button" data-piece="${p.id}" title="${p.book.title ? escapeHtml(p.book.title) : `No. ${p.book.no}`}"><b>${p.book.no}</b>${p.book.title ? `<small>${escapeHtml(p.book.title)}</small>` : ''}</button></li>`).join('');
+    return `<details class="book-grade" data-grade="${g}"${g === state.levelId ? ' open' : ''}><summary>${g ? `Grade ${g}` : 'Preliminary'} <span>${BOOK.filter((p) => p.book.grade === g).length}</span></summary><ul class="book-nums">${items}</ul></details>`;
+  }).join('');
 }
 
 // ------------------------------------------------------------------ navigation + wiring
@@ -982,13 +1024,18 @@ function init() {
   $('sheetClose').addEventListener('click', () => openSheet(false));
 
   const dialog = $('libraryDialog');
-  $('libraryBtn').addEventListener('click', () => dialog.showModal());
+  $('libraryBtn').addEventListener('click', () => {
+    document.querySelectorAll('.book-grade').forEach((d) => {
+      d.open = Number(d.dataset.grade) === state.levelId;
+    });
+    dialog.showModal();
+  });
   $('libClose').addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', (e) => {
     if (e.target === dialog) dialog.close();
     const item = e.target.closest('[data-piece]');
     if (item) {
-      const piece = LIBRARY.find((p) => p.id === item.dataset.piece);
+      const piece = ALL_PIECES.find((p) => p.id === item.dataset.piece);
       dialog.close();
       setPiece(piece);
     }
@@ -1015,14 +1062,14 @@ function init() {
   }).observe($('stage'));
 
   if (params.has('seed')) setPiece(generateScore(state.levelId, { seed: Number(params.get('seed')) }));
-  else if (params.has('piece') && LIBRARY.find((p) => p.id === params.get('piece'))) setPiece(LIBRARY.find((p) => p.id === params.get('piece')));
+  else if (params.has('piece') && ALL_PIECES.find((p) => p.id === params.get('piece'))) setPiece(ALL_PIECES.find((p) => p.id === params.get('piece')));
   else newPiece();
   updateSteps();
   updateMicChip();
   if (state.sim) toast('Simulation mode: a synthesised performance stands in for the microphone.');
 
   // hooks for automated browser tests
-  window.__pv = { state, engine, store, start, setMode, setLevel, setPiece, generateScore, LIBRARY, LETTERS };
+  window.__pv = { state, engine, store, start, setMode, setLevel, setPiece, generateScore, LIBRARY, BOOK, LETTERS };
 }
 
 function boot() {

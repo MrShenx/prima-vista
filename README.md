@@ -9,16 +9,22 @@ browser and never leaves the device.
 
 ## What it does
 
-- **Nine levels** — Foundation, then Grades 1–8. Each level's keys, time signatures, length,
-  hand position and rhythmic vocabulary follow the cumulative sight-reading parameters ABRSM
-  publishes, mapped to the AMEB grade of the same number (AMEB sets its tests "within the
-  limits of the technical standard of the grade" and has no test at Preliminary).
-- **Hands together and expression, as in AMEB-style material** — from Grade 3 some phrases,
-  and from Grade 4 most of the piece, put a melody over an accompaniment in the other hand
-  (held notes and dyads, waltz and oom-pah basses; broken-chord and Alberti figures from
-  Grade 5; walking basses and the tune in the left hand from Grade 6). The chords are chosen
-  to fit the melody, with I/V phrase endings and a V–I close. Pieces carry a character word,
-  dynamics, hairpins, slurs, staccato, and from Grade 5 accents.
+- **Nine levels** — Foundation (AMEB Preliminary), then Grades 1–8, calibrated against the
+  AMEB *Sight Reading* book for piano (Bonighton, Preliminary–Grade 8): its teaching notes and
+  the statistics of its exercises set each level's keys (majors only at Grade 1, up to two
+  sharps or flats to Grade 4, three at Grades 5–6, four at Grade 7, five at Grade 8, mostly
+  the nearer keys), metres (mostly 4/4 and 3/4; 6/8 and 2/2 from Grade 4, 3/8 from Grade 5,
+  3/2 from Grade 6, 5/4 and 9/8 from Grade 7, 5/8 at Grade 8), length and rhythm (quavers
+  rare before Grade 3; dotted crotchets, semiquavers and triplets from Grade 4; rests and
+  breaths between phrases throughout).
+- **Hands together and expression, as in the book** — hands take turns to Grade 2 and are
+  mostly together from Grade 3: a melody over held notes, chords with rests, waltz and
+  oom-pah basses, then broken-chord and Alberti figures (Grade 5), walking basses, the tune in
+  the left hand and two voices in one hand — a held bass under off-beat chords (Grade 6). The
+  right hand gains two notes to a stem from Grade 3. The chords are chosen to fit the melody,
+  with I/V phrase endings and a V–I close. Pieces carry a character word, dynamics, hairpins
+  or cresc./dim., slurs from Grade 1, staccato from Grade 2, articulation in both hands from
+  Grade 3, accents from Grade 5, and chromatic colour that grows to Grade 8.
 - **New pieces on demand** — a rule-based composer (`js/generator.js`) builds each piece from
   phrases, a recurring rhythmic motif, stepwise melody with recovered leaps, a raised leading
   note in minor keys and a proper cadence.
@@ -27,9 +33,14 @@ browser and never leaves the device.
   Clementi, Kuhlau, J. S. Bach and Chopin, placed at the grade whose demands they match. Each
   excerpt keeps the composer's notes and markings and was transcribed from a public-domain
   Mutopia Project edition (only files the typesetter placed in the public domain); credits,
-  with links, are listed on the Method page. Copyright exam books are not reproduced.
+  with links, are listed on the Method page.
+- **The AMEB *Sight Reading* book** (`js/book/`) — all of its exercises but one (Grade 8
+  no. 9, whose continuation page is missing from the scan), transcribed for personal practice.
+  The book is under copyright: **keep this copy private** — do not publish the repository
+  or the deployment. Where the scan cut the score off, the missing notes are inferred, and
+  each such passage is noted in a comment beside the exercise.
 - **Grades 1–2 follow AMEB's hands-separate reading** — hands take turns, and from Grade 2 they
-  change over mid-bar without a rest; dynamics from Foundation, slurs and staccato from Grade 2.
+  change over mid-bar without a rest.
 - **Three practice steps per piece**, after the staged approach used in tutor books:
   1. **Rhythm** — tap, clap or play; only timing is judged (onset detection).
   2. **Pitch** — no beat; the cursor waits for each right note (pitch detection).
@@ -43,10 +54,13 @@ The research and teaching sources behind these choices are listed on the app's *
 
 ## Limits you should know about
 
-- Pitch detection hears **one note at a time**. For hands-together pieces (`js/chord.js`) each
-  attack is instead checked against the score: the written melody note (or the bass, where
-  only the accompaniment moves) must explain the new sound better than its neighbours. The
-  other notes of a chord are not marked individually, and an octave-below slip passes.
+- The pitch detector hears **one note at a time**, so it is used for single lines only.
+  Wherever notes sound together (chords, hands together) `js/chord.js` checks **every written
+  note on its own** against the spectral peaks after each attack: a note a semitone or tone
+  away that was struck instead is named ("played F2, written F♯2, left hand") and that
+  notehead is marked. A wrong note that lands exactly on the harmonics of another written note
+  (a G4 played over a G2 bass where F♯4 is written, say) can only be reported as "not heard",
+  and a note doubled at the octave by another written note cannot be checked on its own.
 - Dynamics and articulation are shown in the score but not assessed.
 - Play **without the sustain pedal**, with the device near the piano, in a quiet room.
 - Leave "Click while playing" off unless you use headphones, or the microphone hears the click.
@@ -65,11 +79,15 @@ Then open <http://localhost:8770>. Microphone access needs `https://` or `localh
 
 ## Tests
 
-**Unit suite** — 76 tests cover the theory helpers, the generator's rules at every level
-(400 pieces per level), the library, pitch detection on every piano note C2–C7, onset
-detection, rhythm scoring, and full round trips (score → synthesised piano audio → detectors
-→ assessment) including deliberate wrong notes, late notes, skipped notes, tempo changes,
-legato and dropped audio blocks.
+**Unit suite** — 86 tests cover the theory helpers, the generator's rules at every level
+(400 pieces per level), the library and every exercise of the book (each played accurately
+through the full audio round trip), pitch detection on every piano note C2–C7, onset
+detection, rhythm scoring, the chord check on random chords (with a stretched, inharmonic,
+out-of-tune piano), sharps and flats played as naturals in single lines, in the bass and
+inside chords, the untimed Pitch step played chord by chord (including recovery from an attack the onset
+detector missed), and full round trips (score →
+synthesised piano audio → detectors → assessment) including deliberate wrong notes, late
+notes, skipped notes, tempo changes, legato and dropped audio blocks.
 
 - In a browser: open `/tests/`.
 - On macOS, from a terminal (no Node needed):
@@ -93,7 +111,8 @@ without a click (Firefox: `media.autoplay.default = 0`).
 
 **Engraving gallery** — `/tests/gallery.html` draws many scores on one page for checking the
 notation by eye: `?levels=3,5,8&seeds=1,2&w=1600&z=1.6` (generated pieces) or
-`?pieces=lib-kuhlau-op20-1,lib-chopin-prelude-4` (library pieces).
+`?pieces=lib-kuhlau-op20-1,book-8-10` (library and book pieces). The app opens a given piece
+with `?piece=book-5-3`, or a generated one with `?level=6&seed=7`.
 
 Add `?sim=1` to the app URL to replace the microphone with a synthesised performance routed
 through the same audio-capture path — useful for checking a deployment end to end.
@@ -106,10 +125,11 @@ through the same audio-capture path — useful for checking a deployment end to 
 | `js/theory.js` | Pitches, keys, durations, metres |
 | `js/levels.js` | The graded curriculum |
 | `js/generator.js` | Piece generator |
-| `js/library.js` | Public-domain melodies |
+| `js/library.js` | Public-domain pieces, and the parser for the book's notation |
+| `js/book/` | The AMEB *Sight Reading* book, one file per grade (private use) |
 | `js/notation.js` | Engraving (VexFlow, loaded from a CDN) |
 | `js/pitch.js` | **Pitch detection** (McLeod pitch method) and note segmentation |
-| `js/chord.js` | **Chord-aware pitch check** for hands-together pieces (score-informed) |
+| `js/chord.js` | **Chord-aware pitch check**: every written note of a chord judged on its own (score-informed) |
 | `js/onset.js` | **Rhythm detection** (spectral-flux onsets) and rhythm scoring |
 | `js/assess.js` | Turns detector output into feedback |
 | `js/audio.js`, `js/capture-worklet.js` | Microphone capture, metronome, playback |

@@ -13,31 +13,62 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const INK = '#000';
 const SERIF = "'Times New Roman', Times, serif";
 
-function eventWidth(ev) {
-  const t = ev.ticks;
-  const base = t >= 96 ? 40 : t >= 72 ? 36 : t >= 48 ? 30 : t >= 36 ? 28 : t >= 24 ? 24 : t >= 16 ? 20 : 19;
-  return base + (ev.chromatic ? 8 : 0) + (ev.clef ? 18 : 0);
+// Room for a moment that lasts `t` ticks until the next note starts (in either hand). As in
+// engraved music, it grows by about √2 each time the duration doubles: a quarter note gets 34
+// units, a half note 48, a whole note 70, an eighth 25 - so a bar holding one long note keeps
+// the space after it that its length implies.
+function durationSpace(t) {
+  return 6 + 28 * Math.pow(t / 48, 0.6);
 }
 
-// Both hands share the bar's horizontal space: each moment needs the width of the wider of
-// the notes starting there.
-// (a moment where only the accompanying hand moves, under a held melody note, needs a little
-// less room than a new melody note)
-function minMeasureWidth(measure) {
-  const at = new Map();
-  const add = (events, acc) => {
+// Both hands share the bar's horizontal space: each moment where a note starts in either
+// hand needs room for its duration up to the next such moment (or the barline), plus room
+// for an accidental or clef change printed there.
+function measureSlots(measure) {
+  const extra = new Map(); // onset -> extra room
+  let end = 0;
+  const add = (events) => {
     let t = 0;
     for (const ev of events) {
-      const w = acc ? (at.has(t) ? eventWidth(ev) : 0.82 * eventWidth(ev)) + (ev.chord && ev.chord.length > 1 ? 2 : 0) : eventWidth(ev);
-      at.set(t, Math.max(at.get(t) || 0, w));
+      const w = (ev.chromatic ? 8 : 0) + (ev.clef ? 18 : 0) + (ev.chord && ev.chord.length > 1 ? 2 : 0) + (ev.grace ? 10 * ev.grace.length + 4 : 0);
+      extra.set(t, Math.max(extra.get(t) || 0, w));
       t += ev.ticks;
     }
+    end = Math.max(end, t);
   };
-  add(measure.events, false);
-  if (measure.acc) add(measure.acc.events, true);
-  let sum = 0;
-  for (const w of at.values()) sum += w;
-  return 16 + sum;
+  add(measure.events);
+  if (measure.events2) add(measure.events2);
+  if (measure.acc) add(measure.acc.events);
+  if (measure.acc && measure.acc.events2) add(measure.acc.events2);
+  const onsets = [...extra.keys()].sort((a, b) => a - b);
+  return onsets.map((t, i) => durationSpace(Math.max(1, (i + 1 < onsets.length ? onsets[i + 1] : end) - t)) + extra.get(t));
+}
+
+const BAR_PAD = 16; // after the barline before the first note, and a little before the next
+
+function minMeasureWidth(measure) {
+  // (a change of key or time signature at the barline needs its own room)
+  const change = (measure.key ? 14 + 10 * Math.abs(keyInfo(measure.key).fifths) : 0) + (measure.time ? 26 : 0);
+  return BAR_PAD + change + measureSlots(measure).reduce((a, b) => a + b, 0);
+}
+
+// A lone (unbeamed, single) note on the middle line may take either stem; it follows the
+// notes beside it when they point up, as engravers do, instead of always pointing down.
+function middleLineStems(VF, notes) {
+  const sounding = notes.filter((n) => !(n instanceof VF.GhostNote) && !n.isRest());
+  sounding.forEach((n, i) => {
+    if (n.beam || n.getKeys().length !== 1 || n.getKeyProps()[0].line !== 3) return;
+    const near = [sounding[i - 1], sounding[i + 1]].filter((m) => m && m.getKeyProps()[0].line !== 3);
+    if (near.length && near.every((m) => m.getStemDirection() === VF.Stem.UP)) n.setStemDirection(VF.Stem.UP);
+  });
+}
+
+// the events of one voice of a bar: 0 melody staff, 1 the other staff, 2 and 3 their second voices
+function voiceEventsOf(measure, tag) {
+  if (tag === 1) return measure.acc ? measure.acc.events : null;
+  if (tag === 2) return measure.events2 || null;
+  if (tag === 3) return measure.acc ? measure.acc.events2 || null : null;
+  return measure.events;
 }
 
 function beamGroups(VF, meter) {
@@ -46,6 +77,40 @@ function beamGroups(VF, meter) {
   if (meter.compound) return [new VF.Fraction(3, 8)];
   if (meter.den === 2) return [new VF.Fraction(1, 2)];
   return [new VF.Fraction(1, 4)];
+}
+
+// Beams by hand: VexFlow's generateBeams loses quavers that follow a crotchet inside one beam
+// group (E5q D5e C#5e in 2/2 comes out flagged), so each run of beamable notes inside a group is
+// found here and beamed on its own. `offset` places an upbeat bar's notes at the end of the bar.
+function beamRuns(VF, events, notes, groups, offset, maintain) {
+  const sizes = groups.map((f) => (f.numerator * 192) / f.denominator);
+  const windowOf = (pos) => {
+    let start = 0;
+    for (let w = 0; start + sizes[w % sizes.length] <= pos; w++) start += sizes[w % sizes.length];
+    return start;
+  };
+  const beams = [];
+  let run = [];
+  let win = null;
+  const flush = () => {
+    if (run.length > 1) beams.push(...VF.Beam.generateBeams(run, { groups: [new VF.Fraction(4, 1)], beam_rests: false, maintain_stem_directions: maintain }));
+    run = [];
+  };
+  let pos = offset;
+  events.forEach((ev, i) => {
+    const n = notes[i];
+    const d = DURATIONS[ev.ticks];
+    const beamable = n && !(n instanceof VF.GhostNote) && !ev.rest && !ev.measureRest && d && ['8', '16', '32'].includes(d.vex);
+    const w = windowOf(pos);
+    if (!beamable || w !== win) flush();
+    if (beamable) {
+      run.push(n);
+      win = w;
+    } else win = null;
+    pos += ev.ticks;
+  });
+  flush();
+  return beams;
 }
 
 // Split measures into systems of `perLine` full bars (an upbeat bar rides with the first line).
@@ -255,7 +320,8 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
   const meter = meterInfo(score.time);
   const cssWidth = Math.max(240, availWidth);
   const margin = MARGIN;
-  const leadBase = 46 + Math.abs(key.fifths) * 11 + (key.fifths ? 8 : 0);
+  const maxFifths = Math.max(Math.abs(key.fifths), ...score.measures.map((m) => (m.key ? Math.abs(keyInfo(m.key).fifths) : 0)));
+  const leadBase = 46 + maxFifths * 11 + (maxFifths ? 8 : 0);
   const timeWidth = 34;
   const measures = score.measures;
   const mins = measures.map(minMeasureWidth);
@@ -266,13 +332,20 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
   const top = TOP + (ex && ex.character ? 4 : 0);
   // articulation marks by note, attached once beaming has settled the stem directions
   const artic = new Map();
-  for (const a of ex ? ex.artics : []) artic.set(a.ref.join(':'), a.type);
+  // (a note may carry several: a staccato sits nearest the notehead, then a tenuto, then the rest)
+  const ARTIC_ORDER = ['a.', 'av', 'a-', 'a>'];
+  for (const a of ex ? ex.artics : []) {
+    const k = a.ref.join(':');
+    const list = (artic.get(k) || []).concat(a.type);
+    list.sort((x, y) => (ARTIC_ORDER.indexOf(x) + 9) % 9 - (ARTIC_ORDER.indexOf(y) + 9) % 9);
+    artic.set(k, list);
+  }
 
   // candidate layouts: line lengths that divide the piece evenly, so phrases line up (or,
   // when the bar count allows few of those, lines whose last one is at least half full)
   const fullBars = measures.filter((m) => !m.pickup).length;
   const evenly = (n) => fullBars % n === 0;
-  const candidates = [8, 7, 6, 5, 4, 3, 2, 1].filter((n) => n === 1 || (n <= fullBars && (evenly(n) || fullBars % n >= Math.ceil(n / 2)))).map((perLine) => {
+  const layout = (perLine) => {
     const plan = planSystems(measures, perLine);
     const need = Math.max(...plan.map((sys, i) => sys.reduce((sum, m) => sum + mins[m], 0) + leadBase + (i === 0 ? timeWidth : 0) + 2 * margin));
     const loose = Math.max(...plan.map((sys, i) => sys.reduce((sum, m) => sum + mins[m], 0) * 1.9 + leadBase + (i === 0 ? timeWidth : 0) + 2 * margin));
@@ -280,7 +353,8 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     const zW = Math.min(maxZoom, cssWidth / need);
     const zH = availHeight > 0 ? availHeight / h : Infinity;
     return { perLine, plan, need, loose, h, zW, zFit: Math.min(zW, zH), even: evenly(perLine) && (perLine > 1 || fullBars <= 2) };
-  });
+  };
+  const candidates = [8, 7, 6, 5, 4, 3, 2, 1].filter((n) => n === 1 || (n <= fullBars && (evenly(n) || fullBars % n >= Math.ceil(n / 2)))).map(layout);
   const merit = (c) => c.zFit * (c.even ? 1 : 0.85);
   let pick = candidates.reduce((a, b) => (merit(b) > merit(a) + 1e-6 ? b : a));
   let zoom = pick.zFit;
@@ -288,8 +362,11 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
   if (zoom < minZoom) {
     // too small to read: draw at a comfortable size and let the pane scroll
     fits = false;
-    const readable = candidates.filter((c) => c.zW >= 0.78);
-    pick = readable.length ? readable[0] : candidates.reduce((a, b) => (b.zW > a.zW ? b : a));
+    // a scrolling piece need not divide evenly: any line length up to 8 bars may serve, so an
+    // awkward bar count (49) is not pushed down to two bars a line
+    const every = [8, 7, 6, 5, 4, 3, 2, 1].filter((n) => n <= Math.max(1, fullBars)).map((n) => candidates.find((c) => c.perLine === n) || layout(n));
+    const readable = every.filter((c) => c.zW >= 0.78);
+    pick = readable.length ? readable[0] : every.reduce((a, b) => (b.zW > a.zW ? b : a));
     zoom = Math.min(pick.zW, 0.92);
   }
   const systems = pick.plan;
@@ -308,7 +385,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     if (fits) zoom = Math.min(pick.zW, availHeight > 0 ? availHeight / h : Infinity);
     eng = engrave(extraR, liftR);
   }
-  const { svg, noteRefs, accRefs, refOf, boxes, systemOf, sysY, sysGap, pxWidth, pxHeight } = eng;
+  const { svg, noteRefs, accRefs, tables, refOf, boxes, systemOf, sysY, sysGap, pxWidth, pxHeight } = eng;
 
   const barBand = document.createElementNS(SVG_NS, 'rect');
   barBand.setAttribute('class', 'pv-bar');
@@ -345,6 +422,29 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         if (!ref || !ref.el) continue;
         ref.el.classList.remove('n-ok', 'n-warn', 'n-bad', 'n-dim');
         if (cls) ref.el.classList.add(cls);
+      }
+    },
+    // colour one notehead of a chord: `head` counts from the lowest note (null cls clears)
+    setHead(refs, head, cls) {
+      for (const r of refs || []) {
+        const ref = refOf(r);
+        if (!ref || !ref.el || head === undefined || head < 0) continue;
+        const heads = [...ref.el.querySelectorAll('.vf-notehead')].map((g) => {
+          const path = g.querySelector('path');
+          let y = 0;
+          try {
+            const bb = (path || g).getBBox();
+            y = bb.y + bb.height / 2;
+          } catch (e) {
+            /* not rendered */
+          }
+          return { g, y };
+        });
+        heads.sort((a, b) => b.y - a.y); // lowest on the staff (lowest pitch) first
+        const target = heads[head];
+        if (!target) continue;
+        target.g.classList.remove('h-ok', 'h-warn', 'h-bad');
+        if (cls) target.g.classList.add(cls);
       }
     },
     setCurrent(refs) {
@@ -389,10 +489,11 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     },
     // fade (or restore) every note of one bar - used by the look-ahead trainer
     fadeMeasure(mi, on) {
-      for (const ref of [...(noteRefs[mi] || []), ...(accRefs[mi] || [])]) if (ref && ref.el) ref.el.classList.toggle('n-faded', on);
+      for (const t of tables) for (const ref of t[mi] || []) if (ref && ref.el) ref.el.classList.toggle('n-faded', on);
     },
     clear() {
       svg.querySelectorAll('.pv-note, .vf-stavenote').forEach((el) => el.classList.remove(...STATE_CLASSES, 'n-faded'));
+      svg.querySelectorAll('.h-ok, .h-warn, .h-bad').forEach((el) => el.classList.remove('h-ok', 'h-warn', 'h-bad'));
       while (markLayer.firstChild) markLayer.removeChild(markLayer.firstChild);
       barBand.setAttribute('visibility', 'hidden');
     },
@@ -430,7 +531,22 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
 
     const noteRefs = measures.map(() => []); // [measure][event] -> { el, note, system, staff }
     const accRefs = measures.map(() => []); // the same for the accompanying hand
-    const refOf = (ref) => (ref[2] ? accRefs : noteRefs)[ref[0]] && (ref[2] ? accRefs : noteRefs)[ref[0]][ref[1]];
+    // by voice tag (see voiceEventsOf)
+    const tables = [noteRefs, accRefs, measures.map(() => []), measures.map(() => [])];
+    const refOf = (ref) => tables[ref[2] || 0][ref[0]] && tables[ref[2] || 0][ref[0]][ref[1]];
+    // the key and metre in force in each bar
+    const keyAt = [];
+    const meterAt = [];
+    {
+      let k = key;
+      let mt = meter;
+      measures.forEach((m, mi) => {
+        if (m.key) k = keyInfo(m.key);
+        if (m.time) mt = meterInfo(m.time);
+        keyAt[mi] = k;
+        meterAt[mi] = mt;
+      });
+    }
     const edges = []; // [system] -> { left, right } x range of the notes area
     const boxes = []; // [measure] -> { x, y, w, h } of the bar on the grand staff
     const systemOf = []; // [measure] -> system index
@@ -480,14 +596,30 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         const eventsOn = { [melodyStaff]: measure.events, [otherStaff]: measure.acc ? measure.acc.events : [] };
         // a system opens with each staff's current clef (or the one its first note switches to)
         const openClef = (st) => (eventsOn[st][0] && eventsOn[st][0].clef) || clefNow[st];
+        const keyHere = keyAt[mi];
+        const meterHere = meterAt[mi];
+        const changed = !first && (measure.key || measure.time);
         if (first) {
-          treble.addClef(openClef('T')).addKeySignature(key.vex);
-          bass.addClef(openClef('B')).addKeySignature(key.vex);
+          treble.addClef(openClef('T')).addKeySignature(keyHere.vex);
+          bass.addClef(openClef('B')).addKeySignature(keyHere.vex);
           if (s === 0) {
-            treble.addTimeSignature(meter.key);
-            bass.addTimeSignature(meter.key);
+            treble.addTimeSignature(score.timeSymbol || meter.key);
+            bass.addTimeSignature(score.timeSymbol || meter.key);
           } else if (barNumber > 1) {
             barNumbers.push({ x: x + 3, y: y + LINE0 - 9, n: barNumber });
+          }
+          if (s > 0 && measure.time) {
+            treble.addTimeSignature(meterHere.key);
+            bass.addTimeSignature(meterHere.key);
+          }
+        } else {
+          if (measure.key) {
+            treble.addKeySignature(keyHere.vex, keyAt[mi - 1].vex);
+            bass.addKeySignature(keyHere.vex, keyAt[mi - 1].vex);
+          }
+          if (measure.time) {
+            treble.addTimeSignature(meterHere.key);
+            bass.addTimeSignature(meterHere.key);
           }
         }
         if (last) {
@@ -525,89 +657,187 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
           if (ei > 0) ticks.push(new VF.ClefNote(ev.clef, 'small'));
         };
 
-        // active hand's notes (a melody event may be a chord)
-        const active = [];
-        const activeTicks = [];
-        const tuplets = [];
-        let run = [];
-        measure.events.forEach((ev, ei) => {
-          clefChange(melodyStaff, ev, ei, activeTicks);
-          const d = DURATIONS[ev.ticks];
-          const dur = d.vex + (d.dots ? 'd' : '') + (ev.rest ? 'r' : '');
-          const keys = ev.rest ? null : ev.chord && ev.chord.length > 1 ? ev.chord.map(pitchVex) : [pitchVex(ev.pitch)];
-          const note = ev.rest
-            ? new VF.StaveNote({ keys: [ev.ticks >= 192 ? 'd/5' : 'b/4'], duration: dur })
-            : new VF.StaveNote({ keys, duration: dur, clef: clefNow[melodyStaff], auto_stem: true });
-          if (d.dots) VF.Dot.buildAndAttach([note], { all: true });
-          active.push(note);
-          activeTicks.push(note);
-          if (ev.tuplet) {
-            run.push(note);
-            if (run.length === 3) {
-              tuplets.push(new VF.Tuplet(run, { num_notes: 3, notes_occupied: 2 }));
-              run = [];
-            }
-          }
-        });
-
-        // the other hand: its accompaniment, or a whole-bar rest (or a rest of the upbeat's length)
-        let other;
-        const otherTicks = [];
-        if (measure.acc) {
-          other = measure.acc.events.map((ev, ei) => {
-            clefChange(otherStaff, ev, ei, otherTicks);
+        // ---- the notes: one or two voices on each staff (a melody event may be a chord)
+        const staffOf = (tag) => (tag % 2 === 0 ? melodyStaff : otherStaff);
+        const lists = [0, 1, 2, 3].map((tag) => voiceEventsOf(measure, tag));
+        const twoOn = { T: false, B: false };
+        if (lists[2]) twoOn[melodyStaff] = true;
+        if (lists[3]) twoOn[otherStaff] = true;
+        const built = [];
+        for (const tag of [0, 1, 2, 3]) {
+          const events = lists[tag];
+          if (!events) continue;
+          const st = staffOf(tag);
+          const second = tag >= 2;
+          const stem = twoOn[st] ? (second ? VF.Stem.DOWN : VF.Stem.UP) : null;
+          const tickables = [];
+          const notes = [];
+          const tuplets = [];
+          let run = [];
+          let runTicks = 0;
+          let runMin = Infinity;
+          events.forEach((ev, ei) => {
+            if (!second) clefChange(st, ev, ei, tickables);
             const d = DURATIONS[ev.ticks];
-            const dur = d.vex + (d.dots ? 'd' : '') + (ev.rest ? 'r' : '');
-            const keys = ev.rest ? null : ev.chord && ev.chord.length ? ev.chord.map(pitchVex) : [pitchVex(ev.pitch)];
-            const note = ev.rest
-              ? new VF.StaveNote({ keys: ['b/4'], duration: dur })
-              : new VF.StaveNote({ keys, duration: dur, clef: clefNow[otherStaff], auto_stem: true });
-            if (d.dots) VF.Dot.buildAndAttach([note], { all: true });
-            otherTicks.push(note);
-            return note;
+            let note;
+            if (ev.measureRest) {
+              note = new VF.StaveNote({ keys: [twoOn[st] ? (second ? 'f/4' : 'f/5') : 'd/5'], duration: 'wr', align_center: true });
+            } else if (ev.hidden) {
+              note = new VF.GhostNote({ duration: d.vex + (d.dots ? 'd' : '') });
+            } else {
+              const dur = d.vex + (d.dots ? 'd' : '') + (ev.rest ? 'r' : '');
+              const restKey = twoOn[st] ? (second ? 'e/4' : 'e/5') : ev.ticks >= 192 && tag === 0 ? 'd/5' : 'b/4';
+              const keys = ev.rest ? [restKey] : (ev.chord && ev.chord.length ? ev.chord : [ev.pitch]).map(pitchVex);
+              const opts = { keys, duration: dur };
+              if (!ev.rest) {
+                opts.clef = clefNow[st];
+                opts.auto_stem = stem === null;
+              }
+              if (stem !== null) opts.stem_direction = stem;
+              note = new VF.StaveNote(opts);
+              if (d.dots) VF.Dot.buildAndAttach([note], { all: true });
+              if (ev.grace && !ev.rest) {
+                const gn = ev.grace.map((p) => new VF.GraceNote({ keys: [pitchVex(p)], duration: '8', slash: true, clef: clefNow[st] }));
+                note.addModifier(new VF.GraceNoteGroup(gn, false).beamNotes(), 0);
+              }
+            }
+            notes.push(note);
+            tickables.push(note);
+            if (ev.tuplet) {
+              run.push(note);
+              runTicks += ev.ticks;
+              runMin = Math.min(runMin, ev.ticks);
+              if (runTicks === 3 * runMin) {
+                tuplets.push(new VF.Tuplet(run, { num_notes: 3, notes_occupied: 2 }));
+                run = [];
+                runTicks = 0;
+                runMin = Infinity;
+              }
+            }
           });
-        } else {
+          built[tag] = { tag, st, events, notes, tickables, tuplets, second };
+        }
+        // Two voices on a staff: each voice's rests keep clear of the other voice's notes
+        // sounding at that moment (the upper voice's above them, the lower voice's below).
+        for (const st of ['T', 'B']) {
+          if (!twoOn[st]) continue;
+          const up = built.find((b) => b && b.st === st && !b.second);
+          const dn = built.find((b) => b && b.st === st && b.second);
+          if (!up || !dn) continue;
+          const spans = (b) => {
+            let t = 0;
+            return b.events.map((ev, i) => {
+              const sp = { t0: t, t1: t + ev.ticks, ev, note: b.notes[i] };
+              t += ev.ticks;
+              return sp;
+            });
+          };
+          const U = spans(up);
+          const D = spans(dn);
+          const lines = (sp) => (sp.ev.rest || sp.ev.hidden || !sp.note.getKeyProps ? [] : sp.note.getKeyProps().map((k) => k.line));
+          const fit = (mine, other, below) => {
+            for (const sp of mine) {
+              if (!sp.ev.rest || sp.ev.hidden || sp.ev.measureRest) continue;
+              const ls = other.filter((o) => o.t0 < sp.t1 && sp.t0 < o.t1).flatMap(lines);
+              if (!ls.length) continue;
+              const line = below ? Math.min(1, Math.min(...ls) - 2.5) : Math.max(4.5, Math.max(...ls) + 2.5);
+              sp.note.setKeyLine(0, Math.round(line * 2) / 2);
+            }
+          };
+          fit(D, U, true);
+          fit(U, D, false);
+        }
+        // a staff with nothing written: a whole-bar rest (or a rest of the upbeat's length)
+        for (const st of ['T', 'B']) {
+          if (built.some((b) => b && b.st === st)) continue;
           const restDur = measure.pickup ? DURATIONS[measure.ticks] : null;
           const idle = restDur
             ? new VF.StaveNote({ keys: ['b/4'], duration: `${restDur.vex}${restDur.dots ? 'd' : ''}r` })
             : new VF.StaveNote({ keys: ['d/5'], duration: 'wr', align_center: true });
           if (restDur && restDur.dots) VF.Dot.buildAndAttach([idle], { all: true });
-          other = [idle];
-          otherTicks.push(idle);
+          built[st === melodyStaff ? 0 : 1] = { tag: st === melodyStaff ? 0 : 1, st, events: null, notes: [idle], tickables: [idle], tuplets: [], second: false };
         }
-
-        const voiceOpts = { num_beats: meter.num, beat_value: meter.den };
-        const vActive = new VF.Voice(voiceOpts).setMode(VF.Voice.Mode.SOFT).addTickables(activeTicks);
-        const vIdle = new VF.Voice(voiceOpts).setMode(VF.Voice.Mode.SOFT).addTickables(otherTicks);
-        VF.Accidental.applyAccidentals([vActive], key.vex);
-        if (measure.acc) VF.Accidental.applyAccidentals([vIdle], key.vex);
-        const beamsA = VF.Beam.generateBeams(active, { groups: beamGroups(VF, meter), beam_rests: false, maintain_stem_directions: false });
-        const beamsO = measure.acc ? VF.Beam.generateBeams(other, { groups: beamGroups(VF, meter), beam_rests: false, maintain_stem_directions: false }) : [];
+        const parts = built.filter(Boolean);
+        const meterNow = meterHere;
+        const voiceOpts = { num_beats: meterNow.num, beat_value: meterNow.den };
+        for (const b of parts) b.voice = new VF.Voice(voiceOpts).setMode(VF.Voice.Mode.SOFT).addTickables(b.tickables);
+        for (const st of ['T', 'B']) {
+          const vs = parts.filter((b) => b.st === st && b.events).map((b) => b.voice);
+          if (vs.length) VF.Accidental.applyAccidentals(vs, keyHere.vex);
+        }
+        // a note tied over the barline keeps its accidental from the bar before: none is printed
+        for (const b of parts) {
+          if (!b.events || !b.events.length || b.events[0].rest || mi === 0) continue;
+          const prev = voiceEventsOf(measures[mi - 1], b.tag) || [];
+          const last = prev[prev.length - 1];
+          if (!last || !last.tie || last.rest) continue;
+          const held = new Set((last.chord && last.chord.length ? last.chord : [last.pitch]).map(pitchVex));
+          const note = b.notes[0];
+          const keys = note.getKeys();
+          const dropped = note.modifiers.filter((m) => m instanceof VF.Accidental && held.has(keys[m.index]));
+          note.modifiers = note.modifiers.filter((m) => !dropped.includes(m));
+          // the bar's next note of that pitch then needs the accidental instead
+          for (const acc of dropped) {
+            const key = keys[acc.index];
+            for (const later of b.notes.slice(1)) {
+              const i = later.getKeys ? later.getKeys().indexOf(key) : -1;
+              if (i < 0 || later.isRest()) continue;
+              if (!later.modifiers.some((m) => m instanceof VF.Accidental && m.index === i)) later.addModifier(new VF.Accidental(acc.type), i);
+              break;
+            }
+          }
+        }
+        for (const b of parts) {
+          const full = (meterNow.num * 192) / meterNow.den;
+          b.beams = b.events ? beamRuns(VF, b.events, b.notes, beamGroups(VF, meterNow), measure.pickup ? Math.max(0, full - measure.ticks) : 0, twoOn[b.st]) : [];
+          if (b.events && !twoOn[b.st]) middleLineStems(VF, b.notes);
+        }
         // Beaming can turn stems over, so articulations (on the notehead side) and tuplet
         // numbers (on the stem side) are placed only now.
-        const articulate = (events, notes, tag) => events.forEach((ev, ei) => {
-          const art = !ev.rest && artic.get(`${mi}:${ei}${tag}`);
-          if (!art) return;
-          // (a note that ties onward keeps the notehead side free for the tie)
-          const headBelow = (notes[ei].getStemDirection() === VF.Stem.UP) !== !!ev.tie;
-          notes[ei].addModifier(new VF.Articulation(art).setPosition(headBelow ? VF.Modifier.Position.BELOW : VF.Modifier.Position.ABOVE), 0);
-        });
-        articulate(measure.events, active, '');
-        if (measure.acc) articulate(measure.acc.events, other, ':1');
-        for (const t of tuplets) {
-          const n = t.getNotes().find((nt) => !nt.isRest()) || t.getNotes()[0];
-          t.setTupletLocation(n.getStemDirection() === VF.Stem.UP ? VF.Tuplet.LOCATION_TOP : VF.Tuplet.LOCATION_BOTTOM);
+        for (const b of parts) {
+          if (!b.events) continue;
+          const tagKey = b.tag ? `:${b.tag}` : '';
+          b.events.forEach((ev, ei) => {
+            const arts = !ev.rest && artic.get(`${mi}:${ei}${tagKey}`);
+            if (!arts) return;
+            const note = b.notes[ei];
+            for (const art of arts) {
+              if (art === 'a@a') {
+                const below = b.second;
+                note.addModifier(new VF.Articulation(below ? 'a@u' : 'a@a').setPosition(below ? VF.Modifier.Position.BELOW : VF.Modifier.Position.ABOVE), 0);
+                continue;
+              }
+              // (a note that ties onward keeps the notehead side free for the tie)
+              // (with two voices on a staff, each voice keeps its marks on its own outer side)
+              const headBelow = twoOn[b.st] ? !!b.second : (note.getStemDirection() === VF.Stem.UP) !== !!ev.tie;
+              note.addModifier(new VF.Articulation(art).setPosition(headBelow ? VF.Modifier.Position.BELOW : VF.Modifier.Position.ABOVE), 0);
+            }
+          });
+          for (const t of b.tuplets) {
+            const n = t.getNotes().find((nt) => !nt.isRest()) || t.getNotes()[0];
+            t.setTupletLocation(n.getStemDirection() === VF.Stem.UP ? VF.Tuplet.LOCATION_TOP : VF.Tuplet.LOCATION_BOTTOM);
+          }
         }
 
-        const startX = Math.max(treble.getNoteStartX(), bass.getNoteStartX());
+        // About a staff space between a barline and the bar's first note (more after a clef,
+        // key or time signature, which VexFlow measures).
+        const startX = first || changed ? Math.max(treble.getNoteStartX(), bass.getNoteStartX()) + (changed ? 6 : 0) : x + 10;
         treble.setNoteStartX(startX);
         bass.setNoteStartX(startX);
-        const room = Math.max(40, x + width - startX - 14 - endClefRoom);
-        new VF.Formatter().joinVoices([vActive]).joinVoices([vIdle]).format([vActive, vIdle], room);
-        const gA = ctx.openGroup('pvhand');
-        vActive.draw(ctx, melodyStaff === 'T' ? treble : bass);
-        beamsA.forEach((b) => b.setContext(ctx).draw());
-        tuplets.forEach((t) => {
+        // VexFlow spreads the notes so that the last one ends at `room`; stop it short by
+        // that note's own share of the bar, so it keeps the space its length implies before
+        // the barline (as every other note keeps it before the next).
+        const slots = measureSlots(measure);
+        const total = slots.reduce((a, b) => a + b, 0);
+        const span = x + width - startX - endClefRoom - 3;
+        const room = Math.max(40, slots.length > 1 ? (span * (total - slots[slots.length - 1])) / total + 12 : span - 14);
+        const formatter = new VF.Formatter();
+        for (const st of ['T', 'B']) {
+          const vs = parts.filter((p) => p.st === st).map((p) => p.voice);
+          if (vs.length) formatter.joinVoices(vs);
+        }
+        formatter.format(parts.map((p) => p.voice), room);
+        const drawTuplets = (tuplets) => tuplets.forEach((t) => {
           const notes = t.getNotes();
           const beamed = notes.every((n) => n.hasBeam());
           t.setBracketed(!beamed);
@@ -628,29 +858,27 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
           const dy = ends[0][2] ? beamY - 3.5 - tb.y1 : beamY + 3.5 - tb.y0;
           tg.setAttribute('transform', `translate(0 ${dy.toFixed(2)})`);
         });
-        ctx.closeGroup();
-        const gO = ctx.openGroup('pvhand');
-        vIdle.draw(ctx, otherStaff === 'T' ? treble : bass);
-        beamsO.forEach((b) => b.setContext(ctx).draw());
-        ctx.closeGroup();
-        handGroups[s][melodyStaff].push(gA);
-        handGroups[s][otherStaff].push(gO);
+        for (const st of ['T', 'B']) {
+          const g = ctx.openGroup('pvhand');
+          for (const p of parts) {
+            if (p.st !== st) continue;
+            p.voice.draw(ctx, st === 'T' ? treble : bass);
+            p.beams.forEach((bm) => bm.setContext(ctx).draw());
+            drawTuplets(p.tuplets);
+          }
+          ctx.closeGroup();
+          handGroups[s][st].push(g);
+        }
 
         const elOf = (note) => (note.getSVGElement && note.getSVGElement()) || (note.attrs && note.attrs.el) || null;
-        measure.events.forEach((ev, ei) => {
-          const note = active[ei];
-          const el = elOf(note);
-          if (el && !ev.rest) el.classList.add('pv-note');
-          noteRefs[mi][ei] = { el, note, system: s, staff: melodyStaff, x: note.getAbsoluteX ? note.getAbsoluteX() : x };
-          if (ev.tie) pendingTies.push([mi, ei]);
-        });
-        if (measure.acc) {
-          measure.acc.events.forEach((ev, ei) => {
-            const note = other[ei];
-            const el = elOf(note);
+        for (const p of parts) {
+          if (!p.events) continue;
+          p.events.forEach((ev, ei) => {
+            const note = p.notes[ei];
+            const el = ev.hidden ? null : elOf(note);
             if (el && !ev.rest) el.classList.add('pv-note');
-            accRefs[mi][ei] = { el, note, system: s, staff: otherStaff, x: note.getAbsoluteX ? note.getAbsoluteX() : x };
-            if (ev.tie) pendingTies.push([mi, ei, 1]);
+            tables[p.tag][mi][ei] = { el, note, system: s, staff: p.st, x: note.getAbsoluteX ? note.getAbsoluteX() : x };
+            if (ev.tie) pendingTies.push([mi, ei, p.tag]);
           });
         }
 
@@ -708,11 +936,19 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
       return ref.info;
     };
 
+    // Where a staff holds two voices in a bar, the upper voice's ties and slurs go above and
+    // the lower voice's below, whatever the stems (0: no second voice there).
+    const voiceSide = (mi, tag) => {
+      const m = measures[mi];
+      if (!m) return 0;
+      if (tag >= 2) return 1;
+      return (tag === 1 ? m.acc && m.acc.events2 : m.events2) ? -1 : 0;
+    };
     // ---- ties: away from the stem; in a chord the upper notes tie upwards, the lower ones down
     const tieBoxes = [];
-    for (const [mi, ei, acc] of pendingTies) {
-      const refs = acc ? accRefs : noteRefs;
-      const list = (m) => (acc ? measures[m].acc && measures[m].acc.events : measures[m].events) || [];
+    for (const [mi, ei, tag] of pendingTies) {
+      const refs = tables[tag || 0];
+      const list = (m) => (measures[m] && voiceEventsOf(measures[m], tag || 0)) || [];
       const from = refs[mi][ei];
       let toM = mi;
       let toE = ei + 1;
@@ -737,7 +973,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         const lines = staffLines(from.system);
         const middle = from.staff === 'T' ? lines.tTop + 20 : lines.bTop + 20;
         const stemDir = A.dir || ((hA.y0 + hA.y1) / 2 < middle - 0.5 ? 1 : -1);
-        const dir = i < mid ? -1 : i > mid ? 1 : stemDir < 0 ? 1 : -1;
+        const dir = i < mid ? -1 : i > mid ? 1 : voiceSide(mi, tag || 0) || (stemDir < 0 ? 1 : -1);
         let p0;
         let p3;
         if (n === 1) {
@@ -778,6 +1014,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
     if (ex) {
       for (const sl of ex.slurs) {
         const pts = sl.notes.map((r) => refOf(r)).filter((r) => r && r.el);
+        const side = sl.notes.reduce((d, r) => d || voiceSide(r[0], r[2] || 0), 0);
         // a slur ending on a tied note runs on to the end of the tie
         for (let guard = 0; pts.length && pts[pts.length - 1].tieTo && guard < 4; guard++) pts.push(pts[pts.length - 1].tieTo);
         const groups = [];
@@ -790,7 +1027,7 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
           const contFrom = gi > 0 && groups[gi - 1].refs[0].system !== g.refs[0].system && groups[gi - 1].refs[0].staff === g.refs[0].staff;
           const contTo = gi < groups.length - 1 && groups[gi + 1].refs[0].system !== g.refs[0].system && groups[gi + 1].refs[0].staff === g.refs[0].staff;
           if (g.refs.length < 2 && !contFrom && !contTo) return;
-          drawSlur(g.refs, contFrom, contTo);
+          drawSlur(g.refs, contFrom, contTo, side);
         });
       }
     }
@@ -821,14 +1058,14 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
       return [x, y + dir * 4];
     }
 
-    function drawSlur(refs, contFrom, contTo) {
+    function drawSlur(refs, contFrom, contTo, side) {
       const s = refs[0].system;
       const staffObs = obs[s][refs[0].staff];
       const infos = refs.map(infoOf).filter((i) => i.head);
       if (!infos.length) return;
       const dirs = infos.filter((i) => i.stem).map((i) => i.dir);
       const allUp = dirs.length && dirs.every((d) => d < 0);
-      const dir = allUp ? 1 : -1;
+      const dir = side || (allUp ? 1 : -1);
       let p0 = slurEnd(infos[0], dir, staffObs);
       let p3 = slurEnd(infos[infos.length - 1], dir, staffObs);
       if (infos.length === 1) {
@@ -859,6 +1096,8 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         for (const o of obs[0].T) if (o.x1 > gb.x0 - 3 && o.x0 < gb.x1 + 3 && o.y0 < base + gb.y1 + 5) base = Math.min(base, o.y0 - gb.y1 - 5);
         g.setAttribute('transform', `translate(0 ${base.toFixed(2)})`);
         liftNeed = Math.max(0, 3 - (base + gb.y0));
+        // words above the first bars keep clear of it
+        obs[0].T.push({ x0: gb.x0 - 2, x1: gb.x1 + 2, y0: base + gb.y0 - 1, y1: base + gb.y1 + 1 });
       }
     }
 
@@ -927,6 +1166,8 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         const c = -xH / 2; // the dynamic's optical middle, relative to its baseline
         const item = {
           s: r.system,
+          staff: r.staff,
+          dyn: true,
           x0: left,
           x1: left + w,
           up: c - b.y0,
@@ -994,9 +1235,47 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
         }
       }
 
+      // words (cresc., rit., a tempo, loudly ...): in italics, from the note they start on;
+      // between the staves they line up with the dynamics, outside they clear the notes
+      for (const tx of ex.texts || []) {
+        const r = refOf(tx.ref);
+        if (!r || !r.el) continue;
+        const info = infoOf(r);
+        if (!info.head) continue;
+        const t = svgEl(svg, 'text', { x: 0, y: 0, 'font-family': SERIF, 'font-size': 15, 'font-style': 'italic', fill: INK, class: 'pv-words' });
+        t.textContent = tx.text;
+        const b = box(t);
+        if (!b) {
+          t.remove();
+          continue;
+        }
+        const w = b.x1 - b.x0;
+        const left = Math.max(info.head.x0 - 2, edges[r.system].left - 8);
+        const between = (r.staff === 'T') === (tx.pos === 'below');
+        if (between) {
+          const mid = (b.y0 + b.y1) / 2;
+          items.push({ s: r.system, x0: left, x1: left + w, up: mid - b.y0, dn: b.y1 - mid, apply: (yy) => { t.setAttribute('x', left.toFixed(2)); t.setAttribute('y', (yy - mid).toFixed(2)); } });
+        } else {
+          const lines = staffLines(r.system);
+          const list = obs[r.system][r.staff];
+          let yy;
+          if (tx.pos === 'above') {
+            yy = (r.staff === 'T' ? lines.tTop : lines.bTop) - 8;
+            for (const o of list) if (o.x1 > left - 2 && o.x0 < left + w + 2) yy = Math.min(yy, o.y0 - 5);
+            liftNeed = Math.max(liftNeed, 3 - (yy + b.y0));
+          } else {
+            yy = (r.staff === 'B' ? lines.bBot : lines.tBot) + 8 - b.y0;
+            for (const o of list) if (o.x1 > left - 2 && o.x0 < left + w + 2) yy = Math.max(yy, o.y1 + 4 - b.y0);
+          }
+          t.setAttribute('x', left.toFixed(2));
+          t.setAttribute('y', yy.toFixed(2));
+          obs[r.system][r.staff].push({ x0: left, x1: left + w, y0: yy + b.y0, y1: yy + b.y1 });
+        }
+      }
+
       // One line per system where possible (dynamics and hairpins aligned, midway between the
       // staves); otherwise each chain of touching marks gets its own line.
-      const PAD = 3;
+      const PAD = 6;
       systems.forEach((_, s) => {
         const mine = items.filter((it) => it.s === s).sort((a, b) => a.x0 - b.x0);
         if (!mine.length) return;
@@ -1008,10 +1287,27 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
           it.H = hi - it.dn - PAD;
         }
         const range = (list) => [Math.max(...list.map((it) => it.L)), Math.min(...list.map((it) => it.H))];
+        // Two dynamics at one moment, one for each hand: the upper hand's above the lower's.
+        const stackPairs = () => {
+          for (const a of mine) {
+            if (!a.dyn || a.staff !== 'T') continue;
+            for (const b of mine) {
+              if (!b.dyn || b.staff !== 'B' || a.x1 < b.x0 - 3 || b.x1 < a.x0 - 3) continue;
+              const need = a.dn + b.up + 9;
+              const mid = (a.yy + b.yy) / 2;
+              a.yy = Math.max(a.L, mid - need / 2);
+              b.yy = Math.min(b.H, a.yy + need);
+              a.yy = Math.min(a.yy, b.yy - need);
+              if (a.yy < a.L) extraNeed[s] = Math.max(extraNeed[s], a.L - a.yy);
+            }
+          }
+          mine.forEach((it) => it.apply(it.yy));
+        };
         const [La, Ha] = range(mine);
         if (La <= Ha) {
           const yy = Math.min(Math.max(ideal, La), Ha);
-          mine.forEach((it) => it.apply(yy));
+          mine.forEach((it) => (it.yy = yy));
+          stackPairs();
           return;
         }
         const chains = [];
@@ -1028,12 +1324,13 @@ export function renderScore(container, score, { tempo = score.tempo, availWidth 
             yy = (L + H) / 2;
             extraNeed[s] = Math.max(extraNeed[s], L - H);
           }
-          c.forEach((it) => it.apply(yy));
+          c.forEach((it) => (it.yy = yy));
         }
+        stackPairs();
       });
     }
 
-    return { svg, noteRefs, accRefs, refOf, boxes, systemOf, sysY, sysGap, pxWidth, pxHeight, needs: { extra: extraNeed, lift: liftNeed } };
+    return { svg, noteRefs, accRefs, tables, refOf, boxes, systemOf, sysY, sysGap, pxWidth, pxHeight, needs: { extra: extraNeed, lift: liftNeed } };
   }
 }
 

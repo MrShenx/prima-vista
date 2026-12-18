@@ -1,30 +1,41 @@
 // A library of existing music for reading practice.
 //
-// Every piece here is in the public domain: traditional tunes, themes by composers who died
-// long ago, and short excerpts from piano works by well-known composers. The excerpts were
+// LIBRARY: pieces in the public domain - traditional tunes, themes by composers who died long
+// ago, and short excerpts from piano works by well-known composers. The excerpts were
 // transcribed from public-domain editions typeset by the Mutopia Project
 // (https://www.mutopiaproject.org) - only files the typesetter placed in the public domain
 // were used - and each piece carries its credit (composer, work, edition, typesetter, link).
-// Published exam sight-reading books (AMEB, ABRSM, Trinity ...) are copyright and are
-// deliberately NOT reproduced; the generator produces fresh material instead.
 //
-// Notation: one string per bar. Note tokens are <pitch>[+<pitch>...]<duration>[~][marks]
-//   pitch     C4, F#4, Bb3 ...  (several joined by + make a chord), or r for a rest
-//   duration  w h. h q. q e. e s, or t (a triplet quaver)
-//   ~         tie to the next note
-//   marks     * staccato   ^ accent   _ tenuto   ( start a slur   ) end a slur
+// BOOK: the exercises of the AMEB Sight Reading book for piano (Bonighton), transcribed in
+// js/book/ for the owner's private practice. That book is under copyright, so this copy of the
+// site must stay private. The generator's levels are calibrated against it (see levels.js).
+//
+// Notation: one string per bar. Note tokens are <pitch>[+<pitch>...]<duration>[~][marks][()]
+//   pitch     C4, F#4, Bb3, F##4 ... (several joined by + make a chord); r a rest, x a hidden
+//             rest (holds a place in a voice without being drawn)
+//   duration  w h. h q. q e. e s. s; t T S triplet quaver, crotchet and semiquaver; z a
+//             demisemiquaver; M (rM) a whole-bar rest; g a grace note before the next note
+//   ~         tie to the next note in the same voice
+//   marks     * staccato   ^ accent   _ tenuto   @ fermata   ' staccatissimo
+//   ( )       start / end a slur
+// A bar may hold two voices on one staff, split by ' | ' (the first has stems up).
 // Marking tokens, before the note they belong to:
-//   !p !mf ...         dynamic          !< !>   crescendo / diminuendo starts here
+//   !p !mf !sfz ...    dynamic          !< !>   crescendo / diminuendo starts here
+//   !t:a_tempo         words above the staff, !b:cresc. below (_ for spaces)
 //   !clef:treble|bass  the staff changes clef here
+//   !time:3/4 !key:Eb  a change of time or key signature
 // and after a note:   !.  the hairpin ends on that note
+// Accidentals are drawn against the key signature automatically; 8va passages are written
+// at sounding pitch.
 //
 // Simple pieces give `bars` for one hand at a time (`hand` / `hands`). Two-hand pieces give
 // `rh` and `lh`; the right hand is the melody voice and the left hand the accompaniment.
 
 import { parsePitch, pitchToMidi, meterInfo } from './theory.js';
+import { BOOK_SRC } from './book/index.js';
 
-const DUR = { w: 192, 'h.': 144, h: 96, 'q.': 72, q: 48, 'e.': 36, e: 24, s: 12, t: 16 };
-const MARK = { '*': 'a.', '^': 'a>', _: 'a-' };
+const DUR = { w: 192, 'h.': 144, h: 96, 'q.': 72, q: 48, 'e.': 36, e: 24, 's.': 18, s: 12, t: 16, T: 32, S: 8, z: 6 };
+const MARK = { '*': 'a.', '^': 'a>', _: 'a-', '@': 'a@a', "'": 'av' };
 
 const PIECES = [
   {
@@ -452,52 +463,84 @@ const COMPOSER_PIECES = [
   },
 ];
 
-const NOTE = /^(r|[A-G](?:##|#|bb|b)?-?\d(?:\+[A-G](?:##|#|bb|b)?-?\d)*)(w|h\.|h|q\.|q|e\.|e|s|t)(~?)([*^_]*)([()]*)$/;
+const PITCH = '[A-G](?:##|#|bb|b|n)?-?\\d';
+const NOTE = new RegExp(`^(r|x|${PITCH}(?:\\+${PITCH})*)(w|h\\.|h|q\\.|q|e\\.|e|s\\.|s|t|T|S|z|g|M)(~?)([*^_@']*)([()]*)$`);
+const pitchOf = (t) => parsePitch(t.replace('n', ''));
 
-// Parses one bar. `marks` collects expression marks with their event index.
-function parseBar(text, marks = null) {
-  const events = [];
-  let pre = [];
-  for (const tok of text.trim().split(/\s+/)) {
-    if (tok.startsWith('!')) {
-      if (tok === '!.') {
-        if (marks) marks.push({ at: events.length - 1, kind: 'end' });
+// The time signature a bar's text switches to, if any (`!time:3/4`).
+const timeIn = (text) => {
+  const m = /!time:(\d+)\/(\d+)/.exec(text || '');
+  return m ? [Number(m[1]), Number(m[2])] : null;
+};
+
+// Parses one bar of one hand. ' | ' separates a second voice on the same staff. `marks`
+// collects expression marks with their event index (`v` = which voice). `barTicks` is the
+// length of a whole-bar rest (rM).
+function parseBar(text, marks = null, barTicks = 0) {
+  const meta = {};
+  const voices = text.split(' | ').map((voiceText, v) => {
+    const events = [];
+    let pre = [];
+    let grace = [];
+    for (const tok of voiceText.trim().split(/\s+/)) {
+      if (!tok) continue;
+      if (tok.startsWith('!')) {
+        if (tok === '!.') {
+          if (marks) marks.push({ v, at: events.length - 1, kind: 'end' });
+        } else if (tok.startsWith('!time:')) {
+          meta.time = timeIn(tok);
+        } else if (tok.startsWith('!key:')) {
+          meta.key = tok.slice(5);
+        } else {
+          pre.push(tok.slice(1));
+        }
+        continue;
+      }
+      const m = NOTE.exec(tok);
+      if (!m) throw new Error(`Bad token "${tok}"`);
+      if (m[2] === 'g') {
+        // a grace note, played just before the next note
+        grace.push(...m[1].split('+').map(pitchOf));
+        continue;
+      }
+      const rest = m[1] === 'r' || m[1] === 'x';
+      const ticks = m[2] === 'M' ? barTicks : DUR[m[2]];
+      const ev = { ticks, rest, tuplet: m[2] === 't' || m[2] === 'T' || m[2] === 'S', tie: m[3] === '~' };
+      if (m[2] === 'M') ev.measureRest = true;
+      if (m[1] === 'x') ev.hidden = true;
+      if (!rest) {
+        const chord = m[1].split('+').map(pitchOf);
+        const midis = chord.map(pitchToMidi);
+        if (chord.length > 1) {
+          ev.chord = chord;
+          ev.midis = midis;
+        }
+        // the top note is the one a melody is heard by
+        ev.pitch = chord[chord.length - 1];
+        ev.midi = midis[midis.length - 1];
+        if (grace.length) ev.grace = grace;
+        grace = [];
       } else {
-        pre.push(tok.slice(1));
+        ev.pitch = null;
+        ev.midi = null;
       }
-      continue;
-    }
-    const m = NOTE.exec(tok);
-    if (!m) throw new Error(`Bad token "${tok}"`);
-    const rest = m[1] === 'r';
-    const ev = { ticks: DUR[m[2]], rest, tuplet: m[2] === 't', tie: m[3] === '~' };
-    if (!rest) {
-      const chord = m[1].split('+').map(parsePitch);
-      const midis = chord.map(pitchToMidi);
-      if (chord.length > 1) {
-        ev.chord = chord;
-        ev.midis = midis;
+      const at = events.length;
+      for (const p of pre) {
+        if (p.startsWith('clef:')) ev.clef = p.slice(5);
+        else if (!marks) continue;
+        else if (p.startsWith('t:') || p.startsWith('b:')) marks.push({ v, at, kind: 'text', pos: p[0] === 't' ? 'above' : 'below', text: p.slice(2).replace(/_/g, ' ') });
+        else marks.push({ v, at, kind: p === '<' || p === '>' ? 'hairpin' : 'dyn', mark: p });
       }
-      // the top note is the one a melody is heard by
-      ev.pitch = chord[chord.length - 1];
-      ev.midi = midis[midis.length - 1];
-    } else {
-      ev.pitch = null;
-      ev.midi = null;
+      pre = [];
+      if (marks && !rest) {
+        for (const c of m[4]) marks.push({ v, at, kind: 'artic', mark: MARK[c] });
+        for (const c of m[5]) marks.push({ v, at, kind: c === '(' ? 'slurStart' : 'slurEnd' });
+      }
+      events.push(ev);
     }
-    const at = events.length;
-    for (const p of pre) {
-      if (p.startsWith('clef:')) ev.clef = p.slice(5);
-      else if (marks) marks.push({ at, kind: p === '<' || p === '>' ? 'hairpin' : 'dyn', mark: p });
-    }
-    pre = [];
-    if (marks && !rest) {
-      for (const c of m[4]) marks.push({ at, kind: 'artic', mark: MARK[c] });
-      for (const c of m[5]) marks.push({ at, kind: c === '(' ? 'slurStart' : 'slurEnd' });
-    }
-    events.push(ev);
-  }
-  return events;
+    return events;
+  });
+  return { voices, meta };
 }
 
 const ticksOf = (events) => events.reduce((a, e) => a + e.ticks, 0);
@@ -533,57 +576,114 @@ function credit(piece) {
   };
 }
 
+// voice tags in note refs: [bar, event] is the right hand's (first) voice, [bar, event, 1]
+// the left hand's, 2 and 3 the second voice on the right- and left-hand staff
+const TAGS = [
+  { hand: 'rh', v: 0 },
+  { hand: 'lh', v: 0 },
+  { hand: 'rh', v: 1 },
+  { hand: 'lh', v: 1 },
+];
+const tagOf = (hand, v) => (hand === 'rh' ? 0 : 1) + 2 * v;
+export const voiceEvents = (measure, tag) => {
+  if (tag === 1) return measure.acc ? measure.acc.events : null;
+  if (tag === 2) return measure.events2 || null;
+  if (tag === 3) return measure.acc ? measure.acc.events2 || null : null;
+  return measure.events;
+};
+
+// sounding spans [start, end) of a bar's notes
+function spans(lists) {
+  const out = [];
+  for (const list of lists) {
+    let t = 0;
+    for (const e of list || []) {
+      if (!e.rest) out.push([t, t + e.ticks]);
+      t += e.ticks;
+    }
+  }
+  return out;
+}
+
 function buildTwoHands(piece) {
-  const expression = { character: piece.character || null, dynamics: [], hairpins: [], slurs: [], artics: [] };
-  const open = [null, null]; // a hairpin waiting for its end, per voice
-  const measures = piece.rh.map((rhText, i) => {
-    const marks = [[], []];
-    const events = parseBar(rhText, marks[0]);
-    const acc = asAccompaniment(parseBar(piece.lh[i], marks[1]));
+  const expression = { character: piece.character || null, dynamics: [], hairpins: [], slurs: [], artics: [], texts: [] };
+  const open = [null, null, null, null]; // a hairpin waiting for its end, per voice tag
+  let meterNow = meterInfo(piece.time);
+  const parsed = piece.rh.map((rhText, i) => {
+    const t = timeIn(rhText) || timeIn(piece.lh[i]);
+    if (t) meterNow = meterInfo(t);
+    const isPickup = !!piece.pickup && i === 0;
+    const barTicks = meterNow.barTicks;
+    const marks = { rh: [], lh: [] };
+    const rh = parseBar(rhText, marks.rh, barTicks);
+    const lh = parseBar(piece.lh[i], marks.lh, barTicks);
+    return { i, t, isPickup, rh, lh, marks, key: rh.meta.key || lh.meta.key || null };
+  });
+  const measures = parsed.map(({ i, t, isPickup, rh, lh, marks, key }) => {
+    const events = rh.voices[0];
+    const acc = asAccompaniment(lh.voices[0]);
     const ticks = ticksOf(events);
-    if (ticksOf(acc) !== ticks) throw new Error(`${piece.id}: bar ${i + 1} hands differ in length`);
-    // expression marks -> refs
-    marks.forEach((list, voice) => {
-      const ref = (at) => (voice ? [i, at, 1] : [i, at]);
-      for (const mk of list) {
+    const check = (list, what) => {
+      if (list && ticksOf(list) !== ticks) throw new Error(`${piece.id}: bar ${i + 1} ${what} is ${ticksOf(list)} ticks, not ${ticks}`);
+    };
+    check(acc, 'left hand');
+    check(rh.voices[1], 'right hand voice 2');
+    check(lh.voices[1], 'left hand voice 2');
+    for (const hand of ['rh', 'lh']) {
+      for (const mk of marks[hand]) {
+        const tag = tagOf(hand, mk.v);
+        const ref = (at) => (tag ? [i, at, tag] : [i, at]);
         if (mk.kind === 'dyn') expression.dynamics.push({ ref: ref(mk.at), mark: mk.mark });
         else if (mk.kind === 'artic') expression.artics.push({ ref: ref(mk.at), type: mk.mark });
-        else if (mk.kind === 'hairpin') open[voice] = { type: mk.mark === '<' ? 'cresc' : 'dim', from: ref(mk.at) };
-        else if (mk.kind === 'end' && open[voice] && mk.at >= 0) {
-          const h = open[voice];
+        else if (mk.kind === 'text') expression.texts.push({ ref: ref(mk.at), text: mk.text, pos: mk.pos });
+        else if (mk.kind === 'hairpin') open[tag] = { type: mk.mark === '<' ? 'cresc' : 'dim', from: ref(mk.at) };
+        else if (mk.kind === 'end' && open[tag] && mk.at >= 0) {
+          const h = open[tag];
           const to = ref(mk.at);
           if (to[0] > h.from[0] || to[1] > h.from[1]) expression.hairpins.push({ ...h, to });
-          open[voice] = null;
+          open[tag] = null;
+        }
+      }
+    }
+    const measure = { hand: 'R', ticks, pickup: isPickup, events, acc: { hand: 'L', events: acc } };
+    if (rh.voices[1]) measure.events2 = rh.voices[1];
+    if (lh.voices[1]) measure.acc.events2 = asAccompaniment(lh.voices[1]);
+    if (t) measure.time = t;
+    if (key) measure.key = key;
+    // a bar in which the hands never sound together is read one hand at a time
+    const a = spans([events, rh.voices[1]]);
+    const b = spans([acc, lh.voices[1]]);
+    if (a.length && b.length && !a.some(([s0, e0]) => b.some(([s1, e1]) => s0 < e1 && s1 < e0))) measure.acc.handover = true;
+    if (!a.length && b.length) measure.acc.handover = true;
+    return measure;
+  });
+  // slurs: every note of that voice from the one that starts the slur to the one that ends it
+  for (let tag = 0; tag < 4; tag++) {
+    const { hand, v } = TAGS[tag];
+    const noteRefs = [];
+    measures.forEach((m, mi) => (voiceEvents(m, tag) || []).forEach((e, ei) => {
+      if (!e.rest) noteRefs.push(tag ? [mi, ei, tag] : [mi, ei]);
+    }));
+    const key = (r) => `${r[0]}:${r[1]}`;
+    const order = new Map(noteRefs.map((r, k) => [key(r), k]));
+    let start = null;
+    parsed.forEach(({ marks }, mi) => {
+      for (const mk of marks[hand]) {
+        if (mk.v !== v) continue;
+        if (mk.kind === 'slurStart') start = [mi, mk.at];
+        else if (mk.kind === 'slurEnd' && start) {
+          const a = order.get(key(start));
+          const b = order.get(key([mi, mk.at]));
+          if (a !== undefined && b !== undefined && b > a) expression.slurs.push({ notes: noteRefs.slice(a, b + 1) });
+          start = null;
         }
       }
     });
-    return { hand: 'R', ticks, pickup: !!piece.pickup && i === 0, events, acc: { hand: 'L', events: acc } };
-  });
-  // slurs (melody voice): every note from the one that starts the slur to the one that ends it
-  const noteRefs = [];
-  measures.forEach((m, mi) => m.events.forEach((e, ei) => {
-    if (!e.rest) noteRefs.push([mi, ei]);
-  }));
-  const key = (r) => `${r[0]}:${r[1]}`;
-  const order = new Map(noteRefs.map((r, k) => [key(r), k]));
-  let start = null;
-  piece.rh.forEach((text, mi) => {
-    const list = [];
-    parseBar(text, list);
-    for (const mk of list) {
-      if (mk.kind === 'slurStart') start = [mi, mk.at];
-      else if (mk.kind === 'slurEnd' && start) {
-        const a = order.get(key(start));
-        const b = order.get(key([mi, mk.at]));
-        if (a !== undefined && b !== undefined && b > a) expression.slurs.push({ notes: noteRefs.slice(a, b + 1) });
-        start = null;
-      }
-    }
-  });
+  }
   // a dynamic marked in both staves at the same moment is printed once
-  const tickOf = ([mi, ei, acc]) => {
-    const list = acc ? measures[mi].acc.events : measures[mi].events;
-    return `${mi}:${ticksOf(list.slice(0, ei))}`;
+  const tickOf = (ref) => {
+    const list = voiceEvents(measures[ref[0]], ref[2] || 0) || [];
+    return `${ref[0]}:${ticksOf(list.slice(0, ref[1]))}`;
   };
   const seen = new Set();
   expression.dynamics = expression.dynamics.filter((d) => {
@@ -605,32 +705,49 @@ function build(piece) {
     ({ measures, pickupTicks, expression } = buildTwoHands(piece));
   } else {
     measures = piece.bars.map((text, i) => {
-      const events = parseBar(text);
+      const events = parseBar(text, null, meter.barTicks).voices[0];
       const isPickup = !!piece.pickup && i === 0;
       return { hand: piece.hands ? piece.hands[piece.pickup ? Math.max(0, i - 1) : i] : piece.hand, ticks: ticksOf(events), pickup: isPickup, events };
     });
     pickupTicks = piece.pickup ? measures[0].ticks : 0;
   }
-  const c = credit(piece);
+  const book = piece.grade !== undefined;
+  const c = book ? { line: BOOK_CREDIT } : credit(piece);
+  const timeSymbol = piece.common ? 'C' : piece.time[0] === 2 && piece.time[1] === 2 ? 'C|' : null;
   return {
-    id: `lib-${piece.id}`,
-    source: 'library',
-    levelId: piece.level,
-    title: keyFree(piece.title),
+    id: book ? `book-${piece.grade}-${piece.no}` : `lib-${piece.id}`,
+    source: book ? 'book' : 'library',
+    levelId: book ? piece.grade : piece.level,
+    title: book ? `${piece.grade ? `Grade ${piece.grade}` : 'Preliminary'} · No. ${piece.no}${piece.title ? ` — ${piece.title}` : ''}` : keyFree(piece.title),
     subtitle: c.line,
     credit: c,
     key: piece.key,
     time: piece.time,
+    ...(timeSymbol ? { timeSymbol } : {}),
     tempo: piece.tempo,
     pickupTicks,
     measures,
     barTicks: meter.barTicks,
+    ...(book ? { book: { grade: piece.grade, no: piece.no, title: piece.title || null } } : {}),
     ...(expression ? { expression } : {}),
   };
 }
 
 export const LIBRARY = [...PIECES, ...COMPOSER_PIECES].map(build).sort((a, b) => a.levelId - b.levelId);
 
+// The AMEB sight-reading book (private copy for the owner's own teaching): Preliminary to
+// Grade 8, in book order.
+const BOOK_CREDIT = 'AMEB Sight Reading · Rosalie Bonighton';
+export const BOOK = BOOK_SRC.map((p) => {
+  try {
+    return build(p);
+  } catch (e) {
+    (globalThis.console ? console.error : globalThis.print)(`Book grade ${p.grade} no. ${p.no}: ${e.message}`);
+    return null;
+  }
+}).filter(Boolean);
+export const ALL_PIECES = [...LIBRARY, ...BOOK];
+
 export function libraryPiece(id) {
-  return LIBRARY.find((p) => p.id === id) || null;
+  return ALL_PIECES.find((p) => p.id === id) || null;
 }

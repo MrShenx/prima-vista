@@ -331,14 +331,17 @@ suite('generator', () => {
     };
     const events = (s) => s.measures.flatMap((m) => m.events);
     assert(seen(4, (s) => s.pickupTicks > 0), 'Grade 4 anacrusis');
-    assert(seen(2, (s) => events(s).some((e) => e.tie)), 'Grade 2 ties');
-    assert(seen(2, (s) => events(s).some((e) => e.ticks === 72)), 'Grade 2 dotted crotchets');
+    // the AMEB book: tied notes from Grade 3; dotted crotchets, semiquavers and triplets from Grade 4
+    assert(!seen(2, (s) => s.measures.slice(0, -1).some((m) => m.events.some((e) => e.tie))), 'no Grade 2 ties');
+    assert(seen(3, (s) => events(s).some((e) => e.tie)), 'Grade 3 ties');
+    assert(seen(4, (s) => events(s).some((e) => e.ticks === 72)), 'Grade 4 dotted crotchets');
+    assert(seen(4, (s) => events(s).some((e) => e.tuplet)), 'Grade 4 triplets');
     assert(seen(4, (s) => events(s).some((e) => e.chromatic)), 'Grade 4 chromatic notes');
     assert(seen(6, (s) => events(s).some((e) => e.tuplet)), 'Grade 6 triplets');
     assert(seen(5, (s) => s.measures.some((m) => m.events.map((e) => e.ticks).join(',').includes('24,48,24'))), 'Grade 5 syncopation');
   });
 
-  test('hands together grows from Grade 3 and is the norm from Grade 4', () => {
+  test('hands are mostly together from Grade 3 and almost always from Grade 4', () => {
     const share = (levelId) => {
       let bars = 0;
       let both = 0;
@@ -355,7 +358,7 @@ suite('generator', () => {
     const g3 = share(3);
     const g4 = share(4);
     const g6 = share(6);
-    assert(g3 > 0.2 && g3 < 0.7, `Grade 3 share ${g3}`);
+    assert(g3 > 0.5 && g3 < 0.95, `Grade 3 share ${g3}`);
     assert(g4 > 0.8, `Grade 4 share ${g4}`);
     assert(g6 === 1, `Grade 6 share ${g6}`);
     const seen = (levelId, pred) => {

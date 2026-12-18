@@ -3,10 +3,10 @@
 import { suite, test, assert, equal, near } from './harness.js';
 import { PitchDetector, PitchStream, NoteSegmenter, isVoiced } from '../js/pitch.js';
 import { OnsetDetector, assessRhythm } from '../js/onset.js';
-import { PitchFollower, assessPerformance, expectedNotes, buildFeedback, chordAttackEvents } from '../js/assess.js';
-import { SpectrumStream } from '../js/chord.js';
+import { PitchFollower, ChordFollower, assessPerformance, expectedNotes, buildFeedback, usesChordCheck } from '../js/assess.js';
+import { SpectrumStream, checkChord, estimateTuning } from '../js/chord.js';
 import { generateScore } from '../js/generator.js';
-import { LIBRARY } from '../js/library.js';
+import { LIBRARY, BOOK } from '../js/library.js';
 import { midiToFreq } from '../js/theory.js';
 import { addTone, addNoise, render, feed, makeNoise } from './synth.js';
 
@@ -387,9 +387,192 @@ suite('pitch follower', () => {
   });
 });
 
+suite('pitch follower: quick slips', () => {
+  test('a wrong note struck and let go before it is held still counts as a slip', () => {
+    const f = new PitchFollower([60, 66, 67].map((midi) => ({ midi })));
+    f.onEvent({ type: 'on', midi: 60, t: 0.5, attack: true });
+    equal(f.onEvent({ type: 'on', midi: 65, t: 1.0, attack: true }), null, 'F natural instead of F sharp');
+    equal(f.onEvent({ type: 'on', midi: 66, t: 1.3, attack: true }).type, 'correct');
+    const s = f.summary();
+    equal(s.notes[1].status, 'corrected');
+    equal(s.notes[1].wrong[0], 65);
+  });
+});
+
+// ---------------------------------------------------------------- chord-aware check
+
+// A piano less tidy than the default synthesiser: inharmonicity rising into the treble, the
+// stretched tuning of a real piano, a few cents of unison spread and uneven touch.
+function realTone(buf, fs, t, midi, dur, amp, rnd, tuning = 0) {
+  addTone(buf, fs, t, midi, dur, {
+    amp: amp * (0.7 + 0.5 * Math.abs(rnd())),
+    inharmonicity: 0.0004 * 2 ** ((midi - 60) / 12),
+    detuneCents: tuning + (midi - 69) * 0.45 + 4 * rnd(),
+  });
+}
+
+function chordTrials(count, seed, tuning = 0) {
+  const rnd = makeNoise(seed);
+  const R = () => (rnd() + 1) / 2;
+  const shapes = [[0, 4, 7], [0, 3, 7], [0, 7], [0, 4], [0, 12], [-12, 0, 4, 7], [0, 5, 9], [0]];
+  const out = { right: 0, rightTotal: 0, named: 0, flagged: 0, wrongTotal: 0, passedWrong: 0 };
+  for (let trial = 0; trial < count; trial++) {
+    const root = 40 + Math.floor(R() * 40);
+    let notes = shapes[Math.floor(R() * shapes.length)].map((x) => root + x);
+    if (R() < 0.6) notes.push(root + 12 + Math.floor(R() * 12));
+    notes = [...new Set(notes)].filter((m) => m >= 36 && m <= 96).sort((a, b) => a - b);
+    const wrongIdx = trial % 2 ? Math.floor(R() * notes.length) : -1;
+    const delta = [1, -1, 2, -2][Math.floor(R() * 4)];
+    const played = notes.map((m, i) => (i === wrongIdx ? m + delta : m));
+    if (wrongIdx >= 0 && notes.includes(played[wrongIdx])) continue;
+    const fs = 48000;
+    const buf = new Float32Array(Math.round(1.6 * fs));
+    realTone(buf, fs, 0.1, root - 12 >= 33 ? root - 12 : root + 5, 1.4, 0.15, rnd, tuning); // something already sounding
+    for (const m of played) realTone(buf, fs, 0.6, m, 0.6, m === notes[notes.length - 1] ? 0.3 : 0.2, rnd, tuning);
+    addNoise(buf, 0.004, trial + 1);
+    const frames = feed(new SpectrumStream(fs), buf);
+    const res = checkChord(frames, 0.6, notes, Infinity, estimateTuning(frames), { held: true });
+    res.parts.forEach((p, i) => {
+      if (i === wrongIdx) {
+        out.wrongTotal++;
+        if (p.status === 'wrong' && p.heard === played[i]) out.named++;
+        if (p.status !== 'correct') out.flagged++;
+        else out.passedWrong++;
+      } else {
+        out.rightTotal++;
+        if (p.status === 'correct') out.right++;
+      }
+    });
+  }
+  return out;
+}
+
+suite('chord-aware check (every written note judged on its own)', () => {
+  test('right notes pass and a wrong note inside a chord is named (120 random chords)', () => {
+    const r = chordTrials(120, 42);
+    assert(r.right >= r.rightTotal * 0.98, `right notes passed ${r.right}/${r.rightTotal}`);
+    assert(r.named >= r.wrongTotal * 0.9, `wrong notes named ${r.named}/${r.wrongTotal}`);
+    assert(r.passedWrong <= 1, `wrong notes passed as right: ${r.passedWrong}/${r.wrongTotal}`);
+  });
+
+  test('a piano tuned 35 cents flat or 30 cents sharp is judged just as well', () => {
+    for (const tuning of [-35, 30]) {
+      const r = chordTrials(60, 7, tuning);
+      assert(r.right >= r.rightTotal * 0.97, `${tuning}: right notes passed ${r.right}/${r.rightTotal}`);
+      assert(r.named >= r.wrongTotal * 0.85, `${tuning}: wrong notes named ${r.named}/${r.wrongTotal}`);
+    }
+  });
+
+  test('a sharp played as a natural is caught in the melody, the bass and the middle of a chord', () => {
+    const fs = 48000;
+    const rnd = makeNoise(3);
+    // D major: F sharp 4 over D3 + A3; C sharp 3 under E4 + A4; G sharp 4 in A major triad
+    const cases = [
+      { written: [50, 57, 66], played: [50, 57, 65], slip: [66, 65] },
+      { written: [49, 64, 69], played: [48, 64, 69], slip: [49, 48] },
+      { written: [57, 61, 64, 68], played: [57, 60, 64, 68], slip: [61, 60] },
+      { written: [46, 53, 70], played: [47, 53, 70], slip: [46, 47] }, // a flat played as a natural
+    ];
+    for (const c of cases) {
+      const buf = new Float32Array(Math.round(1.4 * fs));
+      for (const m of c.played) realTone(buf, fs, 0.4, m, 0.7, 0.25, rnd);
+      addNoise(buf, 0.003, 9);
+      const frames = feed(new SpectrumStream(fs), buf);
+      const res = checkChord(frames, 0.4, c.written);
+      for (const p of res.parts) {
+        if (p.midi === c.slip[0]) {
+          equal(p.status, 'wrong', `written ${p.midi} in ${c.written}`);
+          equal(p.heard, c.slip[1], `heard instead of ${p.midi}`);
+        } else equal(p.status, 'correct', `${p.midi} in ${c.written}`);
+      }
+    }
+  });
+});
+
+// The untimed Pitch step as a student uses it: play the highlighted moment, wait; if the
+// cursor has not moved, play it again (correctly this time).
+function pitchSession(score, slips = {}) {
+  const fs = 48000;
+  const step = 0.7;
+  const exp = expectedNotes(score);
+  const follower = new ChordFollower(exp.notes);
+  const onset = new OnsetDetector(fs);
+  const stream = new SpectrumStream(fs);
+  const rnd = makeNoise(11);
+  const spectra = [];
+  const queue = [];
+  const tried = new Set();
+  let tail = new Float32Array(0);
+  let pos = 0;
+  for (let attempt = 0; !follower.done && attempt < exp.notes.length * 4; attempt++) {
+    const i = follower.index;
+    const n = exp.notes[i];
+    const first = !tried.has(i);
+    tried.add(i);
+    const buf = new Float32Array(Math.round(step * fs * 2));
+    buf.set(tail);
+    for (const p of n.parts) {
+      const m = first && slips[`${i}:${p.midi}`] !== undefined ? slips[`${i}:${p.midi}`] : p.midi;
+      realTone(buf, fs, 0.02, m, 0.55, p.midi === n.midi ? 0.3 : 0.22, rnd);
+    }
+    addNoise(buf, 0.003, attempt + 1);
+    const seg = buf.subarray(0, Math.round(step * fs));
+    tail = buf.slice(seg.length);
+    for (let k = 0; k < seg.length; k += 512) {
+      const part = seg.subarray(k, k + 512);
+      for (const o of onset.push(part, pos + k)) queue.push(o.t);
+      for (const f of stream.push(part, pos + k)) spectra.push(f);
+      const last = spectra.length ? spectra[spectra.length - 1].end : 0;
+      while (spectra.length && spectra[0].end < last - 3) spectra.shift();
+      while (queue.length && !follower.done && last >= queue[0] + follower.settle(spectra)) {
+        const t = queue.shift();
+        follower.onAttack(spectra, t, queue.length ? queue[0] : Infinity, estimateTuning(spectra));
+      }
+    }
+    pos += seg.length;
+  }
+  return { exp, sum: follower.summary() };
+}
+
+suite('pitch step with notes together (chord follower)', () => {
+  test('accurate playing: every moment is accepted first time (Grades 3, 5, 8)', () => {
+    for (const level of [3, 5, 8]) {
+      const { exp, sum } = pitchSession(generateScore(level, { seed: 2 }));
+      assert(usesChordCheck(exp.notes), 'two-hand piece');
+      equal(sum.correct, sum.total, `Grade ${level}: ${JSON.stringify(sum.notes.filter((n) => n.status !== 'correct').slice(0, 3))}`);
+    }
+  });
+
+  test('a wrong note anywhere in a chord is recorded with the note written and the note heard', () => {
+    const score = generateScore(6, { seed: 3 });
+    const exp = expectedNotes(score);
+    const rnd = makeNoise(5);
+    const slips = {};
+    exp.notes.forEach((n, i) => {
+      if (i % 4 !== 1) return;
+      const p = n.parts[Math.floor(Math.abs(rnd()) * n.parts.length) % n.parts.length];
+      const to = p.midi + (rnd() > 0 ? 1 : -1);
+      if (!n.midis.includes(to)) slips[`${i}:${p.midi}`] = to;
+    });
+    const { sum } = pitchSession(score, slips);
+    let named = 0;
+    const keys = Object.keys(slips);
+    for (const key of keys) {
+      const [i, written] = key.split(':').map(Number);
+      const r = sum.notes[i];
+      if (r.status === 'corrected' && r.slips.some((x) => x.written === written && x.heard === slips[key])) named++;
+    }
+    assert(named >= keys.length * 0.9, `named ${named}/${keys.length}`);
+    const others = sum.notes.filter((r, i) => r.status !== 'correct' && !keys.some((k) => Number(k.split(':')[0]) === i));
+    equal(others.length, 0, `moments blamed wrongly: ${JSON.stringify(others.slice(0, 3))}`);
+  });
+});
+
 // ---------------------------------------------------------------- end to end
 
-function perform(score, { fs = 48000, tempoRatio = 1, latency = 0.08, wrong = {}, shift = {}, skip = [], overlap = 0 } = {}) {
+// wrong: { momentIndex: midi } replaces the melody note; swap: { 'momentIndex:writtenMidi': midi }
+// replaces any written note (an inner note of a chord, the other hand ...)
+function perform(score, { fs = 48000, tempoRatio = 1, latency = 0.08, wrong = {}, swap = {}, shift = {}, skip = [], overlap = 0 } = {}) {
   const exp = expectedNotes(score);
   const events = [];
   exp.notes.forEach((n, i) => {
@@ -401,13 +584,14 @@ function perform(score, { fs = 48000, tempoRatio = 1, latency = 0.08, wrong = {}
     // accompanying hand holds its notes for their written length
     for (const p of n.parts) {
       const mel = p.midi === n.midi;
-      events.push({ t, midi: mel && wrong[i] !== undefined ? wrong[i] : p.midi, dur: (mel ? Math.min(p.dur * tempoRatio, gap) : p.dur * tempoRatio) * 0.93, amp: mel ? 0.3 : 0.22 });
+      const sw = swap[`${i}:${p.midi}`];
+      events.push({ t, midi: sw !== undefined ? sw : mel && wrong[i] !== undefined ? wrong[i] : p.midi, dur: (mel ? Math.min(p.dur * tempoRatio, gap) : p.dur * tempoRatio) * 0.93, amp: mel ? 0.3 : 0.22 });
     }
   });
   const { samples, lead } = render(fs, events, { overlap });
   const pitch = new PitchStream(fs);
   const onset = new OnsetDetector(fs);
-  const both = score.measures.some((m) => m.acc && !m.acc.handover);
+  const both = usesChordCheck(exp.notes);
   const spec = both ? new SpectrumStream(fs) : null;
   const frames = [];
   const onsets = [];
@@ -423,13 +607,17 @@ function perform(score, { fs = 48000, tempoRatio = 1, latency = 0.08, wrong = {}
   return { exp, frames, onsets, anchor, spectra: both ? spectra : null };
 }
 
-// The Pitch step as the app runs it: the single-pitch path for one hand, onsets plus the
-// chord-aware check when both hands play.
+// The Pitch step as the app runs it: the single-pitch path for a single line, onsets plus
+// the chord-aware check where notes sound together.
 function pitchStep(exp, { frames, onsets, spectra }) {
-  const follower = new PitchFollower(exp.notes);
   if (spectra) {
-    for (const t of onsets) for (const e of chordAttackEvents(follower, spectra, t)) follower.onEvent(e);
-  } else {
+    const follower = new ChordFollower(exp.notes);
+    const tuning = estimateTuning(spectra);
+    onsets.forEach((t, i) => follower.onAttack(spectra, t, i + 1 < onsets.length ? onsets[i + 1] : Infinity, tuning));
+    return follower;
+  }
+  const follower = new PitchFollower(exp.notes);
+  {
     const seg = new NoteSegmenter();
     for (const f of frames) for (const e of seg.push(f)) follower.onEvent(e);
   }
@@ -454,12 +642,32 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
     });
   }
 
+  test('the Pitch step finds its place again after an attack the onset detector missed', () => {
+    for (const [levelId, seed, drop] of [[6, 11, 12], [8, 23, 20], [7, 23, 30]]) {
+      const score = generateScore(levelId, { seed });
+      const take = perform(score);
+      assert(take.spectra, `${score.id}: expected a hands-together piece`);
+      const onsets = take.onsets.filter((_, i) => i !== drop);
+      const sum = pitchStep(take.exp, { ...take, onsets }).summary();
+      assert(sum.correct >= sum.total - 4, `${score.id}: ${sum.correct}/${sum.total} after one missed attack`);
+    }
+  });
+
   test('every library piece is recognised when played accurately', () => {
     for (const score of LIBRARY) {
       const { exp, frames, onsets, anchor, spectra } = perform(score);
       const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
       assert(res.pitchScore >= 0.97, `${score.id} pitch ${res.pitchScore.toFixed(3)} ${JSON.stringify(res.notes.filter((n) => n.pitch !== 'correct').slice(0, 3))}`);
       assert(res.rhythmScore >= 0.97, `${score.title} rhythm ${res.rhythmScore.toFixed(3)} ${JSON.stringify(res.counts)}`);
+    }
+  });
+
+  test('every book exercise is recognised when played accurately', () => {
+    for (const score of BOOK) {
+      const { exp, frames, onsets, anchor, spectra } = perform(score);
+      const res = assessPerformance(exp.notes, onsets, frames, { beatSec: exp.beatSec, anchor, spectra });
+      assert(res.pitchScore >= 0.97, `${score.id} pitch ${res.pitchScore.toFixed(3)} ${JSON.stringify(res.notes.filter((n) => n.pitch !== 'correct').slice(0, 3))}`);
+      assert(res.rhythmScore >= 0.97, `${score.id} rhythm ${res.rhythmScore.toFixed(3)} ${JSON.stringify(res.counts)}`);
     }
   });
 
@@ -480,6 +688,60 @@ suite('end to end (score → synthesised piano → detectors → assessment)', (
 
     // Pitch step on the same take: three notes are not matched first time
     assert(pitchStep(exp, take).summary().correct < exp.notes.length, 'pitch step notices');
+  });
+
+  test('accidentals played as naturals are caught in a single line (Perform and Pitch steps)', () => {
+    // a one-hand piece with sharps and flats: every altered note played as its natural
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const score = generateScore(2, { seed });
+      const exp0 = expectedNotes(score);
+      if (usesChordCheck(exp0.notes)) continue;
+      const altered = exp0.notes.map((n, i) => ({ n, i })).filter(({ n }) => n.pitch && n.pitch.a !== 0).slice(0, 3);
+      if (!altered.length) continue;
+      const wrong = {};
+      for (const { n, i } of altered) wrong[i] = n.midi - n.pitch.a;
+      const take = perform(score, { wrong });
+      const res = assessPerformance(take.exp.notes, take.onsets, take.frames, { beatSec: take.exp.beatSec, anchor: take.anchor, spectra: take.spectra });
+      for (const { i } of altered) {
+        equal(res.notes[i].pitch, 'wrong', `${score.id} note ${i}`);
+        equal(res.notes[i].heard, wrong[i], `${score.id} note ${i} heard`);
+      }
+      const fb = buildFeedback('perform', score, take.exp.notes, res);
+      assert(fb.tips.some((t) => /key signature and accidentals/.test(t)), 'accidental tip');
+      const sum = pitchStep(take.exp, take).summary();
+      for (const { i } of altered) assert(sum.notes[i].status !== 'correct', `${score.id} pitch step note ${i}: ${sum.notes[i].status}`);
+    }
+  });
+
+  test('in a hands-together piece every note of every chord is judged (Perform step)', () => {
+    const score = generateScore(5, { seed: 7 });
+    const exp0 = expectedNotes(score);
+    // a wrong note in the accompanying hand, an inner note and the melody, at different moments
+    const chords = exp0.notes.map((n, i) => ({ n, i })).filter(({ n }) => n.midis.length >= 2);
+    const pick = [chords[2], chords[6], chords[10]].filter(Boolean);
+    const swap = {};
+    const expect = [];
+    pick.forEach(({ n, i }, k) => {
+      const sorted = n.midis.slice().sort((a, b) => a - b);
+      const written = k === 0 ? sorted[0] : k === 1 ? sorted[Math.floor(sorted.length / 2)] : n.midi;
+      let to = written - 1;
+      if (n.midis.includes(to)) to = written + 1;
+      swap[`${i}:${written}`] = to;
+      expect.push({ i, written, to });
+    });
+    const take = perform(score, { swap });
+    const res = assessPerformance(take.exp.notes, take.onsets, take.frames, { beatSec: take.exp.beatSec, anchor: take.anchor, spectra: take.spectra });
+    for (const e of expect) {
+      const part = res.notes[e.i].parts.find((p) => p.midi === e.written);
+      equal(part.status, 'wrong', `moment ${e.i}, written ${e.written}`);
+      equal(part.heard, e.to, `moment ${e.i}, heard`);
+      for (const p of res.notes[e.i].parts) if (p.midi !== e.written) equal(p.status, 'correct', `moment ${e.i}: the other note ${p.midi}`);
+    }
+    equal(res.counts.pitchWrong, expect.length);
+    equal(res.counts.pitchCorrect, res.counts.notesTotal - expect.length);
+    const fb = buildFeedback('perform', score, take.exp.notes, res);
+    equal(fb.slips.length, expect.length);
+    assert(fb.slips.some((x) => /left hand|right hand/.test(x.text)), 'slips name the hand');
   });
 
   test('rhythm errors are pinpointed while pitch stays 100%', () => {
